@@ -131,3 +131,54 @@ class TemporalInferenceResult(BaseModel):
     )
 
     engine_version: str = "temporal-v1"
+
+
+class LLMTemporalProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target_event_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    relationship_type: EventRelationshipType
+
+    confidence: float = Field(
+        ge=0,
+        le=1,
+        allow_inf_nan=False,
+    )
+
+    rationale: str = Field(
+        min_length=1,
+        max_length=2000,
+    )
+
+
+class LLMTemporalInferenceOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal: LLMTemporalProposal | None
+
+    abstention_reason: str | None = Field(
+        default=None,
+        max_length=2000,
+    )
+
+    @model_validator(mode="after")
+    def validate_output(self):
+        if self.proposal is None:
+            if not (
+                self.abstention_reason
+                and self.abstention_reason.strip()
+            ):
+                raise ValueError(
+                    "Abstention requires a reason"
+                )
+
+        elif self.abstention_reason is not None:
+            raise ValueError(
+                "A proposal cannot include an abstention reason"
+            )
+
+        return self

@@ -42,6 +42,12 @@ class Settings(BaseSettings):
     meeting_intelligence_model: str = ""
     meeting_intelligence_temperature: float = 0.0
     meeting_intelligence_timeout: int = 120
+    temporal_inference_enabled: bool = False
+    temporal_inference_provider: str = "openai-compatible"
+    temporal_inference_model: str = ""
+    temporal_inference_temperature: float = 0.0
+    temporal_inference_timeout: int = 120
+    temporal_inference_min_confidence: float = 0.80
     database_echo: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

@@ -618,3 +618,679 @@ def test_unrecognized_signal_abstains(database):
         "NO_UNAMBIGUOUS_DETERMINISTIC_RELATIONSHIP"
         in result.abstention_reasons
     )
+
+
+# Phase 9B.4 — Hybrid inference integration
+
+from app.schemas.temporal_inference import (
+    LLMTemporalInferenceOutput,
+    LLMTemporalProposal,
+)
+
+from app.services.temporal_hybrid import (
+    infer_hybrid_temporal_relationships,
+)
+
+from app.services.temporal_llm import (
+    TemporalInferenceProvider,
+    TemporalInferenceProviderError,
+)
+
+from app.settings import settings
+
+
+class FakeTemporalProvider(
+    TemporalInferenceProvider
+):
+    name = "fake-temporal-provider"
+
+    def __init__(
+        self,
+        target_id=None,
+        relationship_type=EventRelationshipType.SUPERSEDES,
+        confidence=0.95,
+        abstain=False,
+        fail=False,
+    ):
+        self.target_id = target_id
+        self.relationship_type = relationship_type
+        self.confidence = confidence
+        self.abstain = abstain
+        self.fail = fail
+        self.calls = 0
+        self.last_source = None
+        self.last_candidates = []
+
+    def infer(self, source, candidates):
+        self.calls += 1
+
+        self.last_source = source
+        self.last_candidates = candidates
+
+        if self.fail:
+            raise TemporalInferenceProviderError(
+                "Simulated provider failure"
+            )
+
+        if self.abstain:
+            return LLMTemporalInferenceOutput(
+                proposal=None,
+                abstention_reason=(
+                    "Insufficient contextual evidence"
+                ),
+            )
+
+        return LLMTemporalInferenceOutput(
+            proposal=LLMTemporalProposal(
+                target_event_id=self.target_id,
+                relationship_type=self.relationship_type,
+                confidence=self.confidence,
+                rationale=(
+                    "Contextual evidence indicates "
+                    "a temporal relationship."
+                ),
+            ),
+            abstention_reason=None,
+        )
+
+
+@pytest.fixture
+def hybrid_pair(database, monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "temporal_inference_min_confidence",
+        0.80,
+    )
+
+    meeting = _meeting(database)
+
+    target = _event(
+        database,
+        meeting,
+        "Deploy application Friday.",
+        start=0,
+    )
+
+    source = _event(
+        database,
+        meeting,
+        "Deployment अब Monday को होगा।",
+        start=20,
+    )
+
+    return target, source
+
+
+def _hybrid(
+    db,
+    source,
+    provider,
+    enabled=True,
+    **options,
+):
+    return infer_hybrid_temporal_relationships(
+        db,
+        TemporalInferenceRequest(
+            meeting_id=source.meeting_id,
+            event_id=source.id,
+            **options,
+        ),
+        provider=provider,
+        enable_llm=enabled,
+    )
+
+
+def test_hybrid_deterministic_precedence(database):
+    target, source = _pair(database)
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert len(result.proposals) == 1
+
+    assert (
+        result.proposals[0].method
+        == InferenceMethod.DETERMINISTIC
+    )
+
+    assert provider.calls == 0
+
+
+def test_hybrid_llm_fallback(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    target_evidence = _attach_evidence(
+        database, target
+    )
+
+    source_evidence = _attach_evidence(
+        database, source
+    )
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert provider.calls == 1
+    assert len(result.proposals) == 1
+    assert result.abstention_reasons == []
+
+    proposal = result.proposals[0]
+
+    assert (
+        proposal.method
+        == InferenceMethod.LLM_ASSISTED
+    )
+
+    assert (
+        proposal.disposition
+        == InferenceDisposition.PROPOSED
+    )
+
+    assert proposal.target_event_id == target.id
+    assert proposal.source_event_id == source.id
+
+    assert proposal.source_evidence_ids == [
+        source_evidence.id
+    ]
+
+    assert proposal.target_evidence_ids == [
+        target_evidence.id
+    ]
+
+
+def test_hybrid_disabled(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+        enabled=False,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 0
+
+
+def test_hybrid_missing_source_evidence(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 0
+
+    assert (
+        "SOURCE_EVIDENCE_MISSING"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_missing_target_evidence(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 0
+
+    assert (
+        f"TARGET_EVIDENCE_MISSING:{target.id}"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_no_candidates(database):
+    meeting = _meeting(database)
+
+    source = _event(
+        database,
+        meeting,
+        "Deployment completed.",
+    )
+
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        abstain=True
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 0
+
+
+def test_hybrid_unknown_target(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id="invented-target"
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 1
+
+    assert (
+        "LLM_UNKNOWN_TARGET"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_low_confidence(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id,
+        confidence=0.45,
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+
+    assert (
+        "LLM_CONFIDENCE_BELOW_THRESHOLD"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_invalid_state_transition(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    target.temporal_state = (
+        EventTemporalState.COMPLETED
+    )
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id,
+        relationship_type=(
+            EventRelationshipType.COMPLETES
+        ),
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+
+    assert (
+        "LLM_INVALID_STATE_TRANSITION"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_incompatible_event_type(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    target.event_type = EventType.OPINION
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id,
+        relationship_type=(
+            EventRelationshipType.COMPLETES
+        ),
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+
+    assert (
+        "LLM_INCOMPATIBLE_EVENT_TYPES"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_provider_failure(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        fail=True
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 1
+
+    assert (
+        "LLM_PROVIDER_FAILED"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_provider_abstention(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        abstain=True
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+
+    assert (
+        "LLM_ABSTAINED"
+        in result.abstention_reasons
+    )
+
+
+def test_hybrid_does_not_mutate_database(
+    database,
+    hybrid_pair,
+):
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    database.commit()
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert len(result.proposals) == 1
+
+    database.commit()
+    database.expire_all()
+
+    assert (
+        target.temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert (
+        source.temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []
+
+
+def test_hybrid_cross_scope_isolation(database):
+    org_a = Organization(name="Hybrid Org A")
+    org_b = Organization(name="Hybrid Org B")
+
+    database.add_all([org_a, org_b])
+    database.flush()
+
+    first = _meeting(
+        database,
+        organization_id=org_a.id,
+    )
+
+    second = _meeting(
+        database,
+        started_at=BASE_TIME + timedelta(days=1),
+        organization_id=org_b.id,
+    )
+
+    target = _event(
+        database,
+        first,
+        "Deploy application Friday.",
+    )
+
+    source = _event(
+        database,
+        second,
+        "Deployment अब Monday को होगा।",
+    )
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert result.candidate_count == 0
+    assert provider.calls == 0
+
+
+def test_hybrid_ambiguous_target_resolution(
+    database,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        settings,
+        "temporal_inference_min_confidence",
+        0.80,
+    )
+
+    meeting = _meeting(database)
+
+    first = _event(
+        database,
+        meeting,
+        "Deploy application Friday.",
+        start=0,
+    )
+
+    second = _event(
+        database,
+        meeting,
+        "Deploy application Saturday.",
+        start=10,
+    )
+
+    source = _event(
+        database,
+        meeting,
+        "Deployment rescheduled from Saturday to Monday.",
+        start=30,
+    )
+
+    _attach_evidence(database, first)
+    _attach_evidence(database, second)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=second.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert provider.calls == 1
+    assert len(result.proposals) == 1
+
+    assert (
+        result.proposals[0].target_event_id
+        == second.id
+    )
+
+    assert (
+        result.proposals[0].method
+        == InferenceMethod.LLM_ASSISTED
+    )
+
+
+def test_hybrid_ambiguous_missing_evidence(
+    database,
+):
+    meeting = _meeting(database)
+
+    first = _event(
+        database,
+        meeting,
+        "Deploy application Friday.",
+        start=0,
+    )
+
+    second = _event(
+        database,
+        meeting,
+        "Deploy application Saturday.",
+        start=10,
+    )
+
+    source = _event(
+        database,
+        meeting,
+        "Deployment rescheduled to Monday.",
+        start=30,
+    )
+
+    _attach_evidence(database, first)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=first.id
+    )
+
+    result = _hybrid(
+        database,
+        source,
+        provider,
+    )
+
+    assert result.proposals == []
+    assert provider.calls == 0
+
+    assert (
+        f"TARGET_EVIDENCE_MISSING:{second.id}"
+        in result.abstention_reasons
+    )
