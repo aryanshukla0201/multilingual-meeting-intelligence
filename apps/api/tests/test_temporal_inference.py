@@ -390,4 +390,3 @@ def test_cross_meeting_unknown_chronology_abstains():
         source,
         _candidate(target),
     ) is None
-
