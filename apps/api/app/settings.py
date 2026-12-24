@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     temporal_inference_temperature: float = 0.0
     temporal_inference_timeout: int = 120
     temporal_inference_min_confidence: float = 0.80
+    temporal_deterministic_min_confidence: float = 0.80
+    temporal_llm_state_change_requires_review: bool = True
     database_echo: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

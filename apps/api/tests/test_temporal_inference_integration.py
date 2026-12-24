@@ -177,18 +177,6 @@ def _attach_evidence(
         confidence=0.95,
     )
 
-    link = EventEvidence(
-        event_id=event.id,
-        evidence_id=evidence.id,
-        transcript_segment_id=segment.id,
-        evidence_start=event.start_time,
-        evidence_end=event.end_time,
-        relevance=0.95,
-    )
-
-    db.add(link)
-    db.flush()
-
     return evidence
 
 
@@ -1294,3 +1282,977 @@ def test_hybrid_ambiguous_missing_evidence(
         f"TARGET_EVIDENCE_MISSING:{second.id}"
         in result.abstention_reasons
     )
+
+
+# Phase 9B.5 — Independent validation
+
+from app.schemas.temporal_inference import (
+    TemporalRelationshipProposal,
+    ValidationReason,
+)
+
+from app.services.temporal_validator import (
+    validate_temporal_proposal,
+)
+
+from app.services.temporal_service import (
+    create_event_relationship,
+)
+
+
+@pytest.fixture
+def validation_pair(database, monkeypatch):
+    monkeypatch.setattr(
+        settings,
+        "temporal_deterministic_min_confidence",
+        0.80,
+    )
+
+    monkeypatch.setattr(
+        settings,
+        "temporal_inference_min_confidence",
+        0.80,
+    )
+
+    monkeypatch.setattr(
+        settings,
+        "temporal_llm_state_change_requires_review",
+        True,
+    )
+
+    target, source = _pair(database)
+
+    target_evidence = _attach_evidence(
+        database, target,
+    )
+
+    source_evidence = _attach_evidence(
+        database, source,
+    )
+
+    proposal = TemporalRelationshipProposal(
+        source_event_id=source.id,
+        target_event_id=target.id,
+        relationship_type=EventRelationshipType.SUPERSEDES,
+        confidence=0.95,
+        rationale="Deployment moved to Monday.",
+        method=InferenceMethod.DETERMINISTIC,
+        source_evidence_ids=[source_evidence.id],
+        target_evidence_ids=[target_evidence.id],
+    )
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    return target, source, request, proposal
+
+
+def test_validator_accepts_valid_proposal(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.accepted
+    assert result.reasons == []
+    assert not result.requires_review
+
+
+def test_validator_missing_target(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    proposal.target_event_id = "missing-event"
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+    assert ValidationReason.TARGET_NOT_FOUND in result.reasons
+
+
+def test_validator_wrong_source(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    request.event_id = "different-event"
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+    assert ValidationReason.INVALID_PROPOSAL in result.reasons
+
+
+def test_validator_wrong_meeting(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    request.meeting_id = "wrong-meeting"
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.SOURCE_MEETING_MISMATCH
+        in result.reasons
+    )
+
+
+def test_validator_future_target(
+    database,
+    validation_pair,
+):
+    target, _, request, proposal = validation_pair
+
+    target.start_time = 100
+    target.end_time = 105
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.INVALID_CHRONOLOGY
+        in result.reasons
+    )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["source", "target"],
+)
+def test_validator_missing_evidence(
+    database,
+    validation_pair,
+    endpoint,
+):
+    _, _, request, proposal = validation_pair
+
+    setattr(
+        proposal,
+        f"{endpoint}_evidence_ids",
+        [],
+    )
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    expected = (
+        ValidationReason.SOURCE_EVIDENCE_INVALID
+        if endpoint == "source"
+        else ValidationReason.TARGET_EVIDENCE_INVALID
+    )
+
+    assert not result.accepted
+    assert expected in result.reasons
+
+
+def test_validator_wrong_evidence_link(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    proposal.source_evidence_ids = (
+        proposal.target_evidence_ids.copy()
+    )
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.SOURCE_EVIDENCE_INVALID
+        in result.reasons
+    )
+
+
+def test_validator_fabricated_evidence_content(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    evidence = database.get(
+        Evidence,
+        proposal.source_evidence_ids[0],
+    )
+
+    evidence.content = "Fabricated transcript content."
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.SOURCE_EVIDENCE_INVALID
+        in result.reasons
+    )
+
+
+def test_validator_invalid_evidence_timestamps(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    evidence = database.get(
+        Evidence,
+        proposal.source_evidence_ids[0],
+    )
+
+    evidence.end_time += 100
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.SOURCE_EVIDENCE_INVALID
+        in result.reasons
+    )
+
+
+def test_validator_invalid_segment_link(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    link = database.scalars(
+        select(EventEvidence).where(
+            EventEvidence.evidence_id
+            == proposal.source_evidence_ids[0]
+        )
+    ).first()
+
+    link.transcript_segment_id = None
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.SOURCE_EVIDENCE_INVALID
+        in result.reasons
+    )
+
+
+def test_validator_incompatible_event_type(
+    database,
+    validation_pair,
+):
+    target, _, request, proposal = validation_pair
+
+    target.event_type = EventType.OPINION
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.INCOMPATIBLE_EVENT_TYPES
+        in result.reasons
+    )
+
+
+def test_validator_invalid_state_transition(
+    database,
+    validation_pair,
+):
+    target, _, request, proposal = validation_pair
+
+    target.temporal_state = (
+        EventTemporalState.CANCELLED
+    )
+
+    database.flush()
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.INVALID_STATE_TRANSITION
+        in result.reasons
+    )
+
+
+def test_validator_low_confidence(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    proposal.confidence = 0.45
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert (
+        result.disposition
+        == InferenceDisposition.ABSTAINED
+    )
+
+    assert (
+        ValidationReason.CONFIDENCE_BELOW_THRESHOLD
+        in result.reasons
+    )
+
+
+def test_validator_duplicate_relationship(
+    database,
+    validation_pair,
+):
+    target, source, request, proposal = validation_pair
+
+    existing = create_event_relationship(
+        database,
+        meeting_id=source.meeting_id,
+        source_event_id=source.id,
+        target_event_id=target.id,
+        relationship_type=EventRelationshipType.SUPERSEDES,
+        confidence=0.95,
+        update_state=True,
+    )
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.DUPLICATE_RELATIONSHIP
+        in result.reasons
+    )
+
+    assert result.existing_relationship_id == existing.id
+
+
+def test_validator_conflicting_relationship(
+    database,
+    validation_pair,
+):
+    target, source, request, proposal = validation_pair
+
+    create_event_relationship(
+        database,
+        meeting_id=source.meeting_id,
+        source_event_id=source.id,
+        target_event_id=target.id,
+        relationship_type=EventRelationshipType.CANCELS,
+        confidence=0.95,
+        update_state=False,
+    )
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+
+    assert (
+        ValidationReason.CONFLICTING_RELATIONSHIP
+        in result.reasons
+    )
+
+
+def test_validator_llm_requires_review(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    proposal.method = InferenceMethod.LLM_ASSISTED
+    proposal.confidence = 0.99
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not result.accepted
+    assert result.requires_review
+
+    assert (
+        result.disposition
+        == InferenceDisposition.ABSTAINED
+    )
+
+    assert (
+        ValidationReason.REVIEW_REQUIRED
+        in result.reasons
+    )
+
+
+def test_validator_llm_non_state_relationship(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    proposal.method = InferenceMethod.LLM_ASSISTED
+
+    proposal.relationship_type = (
+        EventRelationshipType.RELATES_TO
+    )
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.accepted
+    assert not result.requires_review
+
+
+def test_validator_does_not_mutate_database(
+    database,
+    validation_pair,
+):
+    target, source, request, proposal = validation_pair
+
+    result = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.accepted
+
+    assert (
+        proposal.disposition
+        == InferenceDisposition.PROPOSED
+    )
+
+    assert (
+        target.temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert (
+        source.temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []
+
+
+# Phase 9B.5 — Final validation integration
+
+from app.services.temporal_pipeline import (
+    infer_validated_temporal_relationships,
+)
+
+
+def test_validator_cross_meeting_valid(
+    database,
+):
+    first = _meeting(
+        database,
+        started_at=BASE_TIME,
+    )
+
+    second = _meeting(
+        database,
+        started_at=BASE_TIME + timedelta(days=1),
+    )
+
+    target = _event(
+        database,
+        first,
+        "Deploy application Friday.",
+    )
+
+    source = _event(
+        database,
+        second,
+        "Deployment rescheduled to Monday.",
+    )
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    result = infer_temporal_relationships(
+        database,
+        request,
+    )
+
+    assert len(result.proposals) == 1
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        result.proposals[0],
+    )
+
+    assert validation.accepted
+
+
+def test_validator_cross_meeting_disabled(
+    database,
+):
+    first = _meeting(database)
+
+    second = _meeting(
+        database,
+        started_at=BASE_TIME + timedelta(days=1),
+    )
+
+    target = _event(
+        database,
+        first,
+        "Deploy application Friday.",
+    )
+
+    source = _event(
+        database,
+        second,
+        "Deployment rescheduled to Monday.",
+    )
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    result = infer_temporal_relationships(
+        database,
+        request,
+    )
+
+    assert len(result.proposals) == 1
+
+    request.include_cross_meeting = False
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        result.proposals[0],
+    )
+
+    assert not validation.accepted
+
+    assert (
+        ValidationReason.CROSS_MEETING_DISABLED
+        in validation.reasons
+    )
+
+
+def test_validator_cross_scope_rejected(
+    database,
+):
+    org_a = Organization(name="Validator Org A")
+    org_b = Organization(name="Validator Org B")
+
+    database.add_all([org_a, org_b])
+    database.flush()
+
+    first = _meeting(
+        database,
+        organization_id=org_a.id,
+    )
+
+    second = _meeting(
+        database,
+        organization_id=org_b.id,
+        started_at=BASE_TIME + timedelta(days=1),
+    )
+
+    target = _event(
+        database,
+        first,
+        "Deploy application Friday.",
+    )
+
+    source = _event(
+        database,
+        second,
+        "Deployment rescheduled to Monday.",
+    )
+
+    target_evidence = _attach_evidence(
+        database, target,
+    )
+
+    source_evidence = _attach_evidence(
+        database, source,
+    )
+
+    proposal = TemporalRelationshipProposal(
+        source_event_id=source.id,
+        target_event_id=target.id,
+        relationship_type=EventRelationshipType.SUPERSEDES,
+        confidence=0.99,
+        rationale="Deployment date changed.",
+        method=InferenceMethod.DETERMINISTIC,
+        source_evidence_ids=[source_evidence.id],
+        target_evidence_ids=[target_evidence.id],
+    )
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not validation.accepted
+
+    assert (
+        ValidationReason.SCOPE_MISMATCH
+        in validation.reasons
+    )
+
+
+def test_validator_missing_cross_meeting_chronology(
+    database,
+):
+    first = _meeting(database)
+
+    second = _meeting(
+        database,
+        started_at=BASE_TIME + timedelta(days=1),
+    )
+
+    target = _event(
+        database,
+        first,
+        "Deploy application Friday.",
+    )
+
+    source = _event(
+        database,
+        second,
+        "Deployment rescheduled to Monday.",
+    )
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    result = infer_temporal_relationships(
+        database,
+        request,
+    )
+
+    assert len(result.proposals) == 1
+
+    first.started_at = None
+    database.flush()
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        result.proposals[0],
+    )
+
+    assert not validation.accepted
+
+    assert (
+        ValidationReason.INVALID_CHRONOLOGY
+        in validation.reasons
+    )
+
+
+def test_validator_candidate_limit(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    request.max_candidates = 1
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not validation.accepted
+
+    assert (
+        ValidationReason.CANDIDATE_LIMIT_REACHED
+        in validation.reasons
+    )
+
+
+def test_validator_target_not_in_candidates(
+    database,
+    validation_pair,
+):
+    target, _, request, proposal = validation_pair
+
+    target.subject = "finance"
+    target.title = "Budget allocation"
+    target.original_text = "Approve quarterly budget."
+    target.predicate = None
+    target.translated_text = None
+
+    database.flush()
+
+    validation = validate_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert not validation.accepted
+
+    assert (
+        ValidationReason.TARGET_NOT_IN_CANDIDATES
+        in validation.reasons
+    )
+
+
+def test_pipeline_accepts_deterministic_proposal(
+    database,
+    validation_pair,
+):
+    _, _, request, _ = validation_pair
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        enable_llm=False,
+    )
+
+    assert len(result.proposals) == 1
+    assert len(result.validation_results) == 1
+
+    assert (
+        result.proposals[0].disposition
+        == InferenceDisposition.ACCEPTED
+    )
+
+    assert result.validation_results[0].accepted
+    assert result.abstention_reasons == []
+
+
+def test_pipeline_llm_review_required(
+    database,
+    hybrid_pair,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        settings,
+        "temporal_llm_state_change_requires_review",
+        True,
+    )
+
+    target, source = hybrid_pair
+
+    _attach_evidence(database, target)
+    _attach_evidence(database, source)
+
+    provider = FakeTemporalProvider(
+        target_id=target.id,
+        confidence=0.99,
+    )
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        provider=provider,
+        enable_llm=True,
+    )
+
+    assert provider.calls == 1
+    assert len(result.proposals) == 1
+
+    assert (
+        result.proposals[0].disposition
+        == InferenceDisposition.ABSTAINED
+    )
+
+    assert result.validation_results[0].requires_review
+    assert "REVIEW_REQUIRED" in result.abstention_reasons
+
+
+def test_pipeline_rejects_invalid_evidence(
+    database,
+    validation_pair,
+):
+    _, _, request, proposal = validation_pair
+
+    evidence = database.get(
+        Evidence,
+        proposal.source_evidence_ids[0],
+    )
+
+    evidence.content = "Fabricated content."
+    database.flush()
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        enable_llm=False,
+    )
+
+    assert len(result.proposals) == 1
+
+    assert (
+        result.proposals[0].disposition
+        == InferenceDisposition.REJECTED
+    )
+
+    assert (
+        "SOURCE_EVIDENCE_INVALID"
+        in result.abstention_reasons
+    )
+
+
+def test_pipeline_no_candidates(database):
+    meeting = _meeting(database)
+
+    source = _event(
+        database,
+        meeting,
+        "Deployment completed.",
+    )
+
+    _attach_evidence(database, source)
+
+    request = TemporalInferenceRequest(
+        meeting_id=source.meeting_id,
+        event_id=source.id,
+    )
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        enable_llm=False,
+    )
+
+    assert result.proposals == []
+    assert result.validation_results == []
+
+    assert (
+        "NO_HISTORICAL_CANDIDATES"
+        in result.abstention_reasons
+    )
+
+
+def test_pipeline_does_not_persist(
+    database,
+    validation_pair,
+):
+    target, source, request, _ = validation_pair
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        enable_llm=False,
+    )
+
+    assert result.validation_results[0].accepted
+
+    database.commit()
+    database.expire_all()
+
+    assert target.temporal_state == EventTemporalState.ACTIVE
+    assert source.temporal_state == EventTemporalState.ACTIVE
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []

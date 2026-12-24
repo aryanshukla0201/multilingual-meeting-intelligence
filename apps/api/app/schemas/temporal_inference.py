@@ -130,6 +130,10 @@ class TemporalInferenceResult(BaseModel):
         default_factory=list
     )
 
+    validation_results: list[TemporalValidationResult] = Field(
+        default_factory=list
+    )
+
     engine_version: str = "temporal-v1"
 
 
@@ -182,3 +186,53 @@ class LLMTemporalInferenceOutput(BaseModel):
             )
 
         return self
+
+
+class ValidationReason(StrEnum):
+    INVALID_PROPOSAL = "INVALID_PROPOSAL"
+    SOURCE_NOT_FOUND = "SOURCE_NOT_FOUND"
+    TARGET_NOT_FOUND = "TARGET_NOT_FOUND"
+    SOURCE_MEETING_MISMATCH = "SOURCE_MEETING_MISMATCH"
+    MEETING_NOT_FOUND = "MEETING_NOT_FOUND"
+    SELF_REFERENCE = "SELF_REFERENCE"
+    SCOPE_MISMATCH = "SCOPE_MISMATCH"
+    INVALID_CHRONOLOGY = "INVALID_CHRONOLOGY"
+    CROSS_MEETING_DISABLED = "CROSS_MEETING_DISABLED"
+    SOURCE_EVIDENCE_INVALID = "SOURCE_EVIDENCE_INVALID"
+    TARGET_EVIDENCE_INVALID = "TARGET_EVIDENCE_INVALID"
+    INCOMPATIBLE_EVENT_TYPES = "INCOMPATIBLE_EVENT_TYPES"
+    INVALID_STATE_TRANSITION = "INVALID_STATE_TRANSITION"
+    CONFIDENCE_BELOW_THRESHOLD = "CONFIDENCE_BELOW_THRESHOLD"
+    DUPLICATE_RELATIONSHIP = "DUPLICATE_RELATIONSHIP"
+    CONFLICTING_RELATIONSHIP = "CONFLICTING_RELATIONSHIP"
+    REVIEW_REQUIRED = "REVIEW_REQUIRED"
+    CANDIDATE_LIMIT_REACHED = "CANDIDATE_LIMIT_REACHED"
+    TARGET_NOT_IN_CANDIDATES = "TARGET_NOT_IN_CANDIDATES"
+
+
+class TemporalValidationResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_event_id: str
+    target_event_id: str
+
+    disposition: InferenceDisposition
+
+    reasons: list[ValidationReason] = Field(
+        default_factory=list
+    )
+
+    existing_relationship_id: str | None = None
+
+    requires_review: bool = False
+
+    validator_version: str = "temporal-validator-v1"
+
+    @property
+    def accepted(self) -> bool:
+        return (
+            self.disposition
+            == InferenceDisposition.ACCEPTED
+        )
+
+TemporalInferenceResult.model_rebuild()
