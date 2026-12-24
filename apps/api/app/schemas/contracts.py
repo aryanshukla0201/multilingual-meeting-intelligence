@@ -151,7 +151,8 @@ class EventEvidenceRead(BaseModel):
 
 class EventRelationshipRead(BaseModel):
     id: str
-    meeting_id: str
+    source_meeting_id: str
+    target_meeting_id: str
     source_event_id: str
     target_event_id: str
     relationship_type: EventRelationshipType

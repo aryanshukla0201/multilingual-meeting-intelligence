@@ -432,24 +432,46 @@ class EventEvidence(BaseEntity):
     relevance: Mapped[float | None] = mapped_column(Float)
 
 
+
 class EventRelationship(BaseEntity):
     __tablename__ = "event_relationships"
+
     __table_args__ = (
-        Index("ix_event_relationships_meeting", "meeting_id"),
         Index("ix_event_relationships_source", "source_event_id"),
         Index("ix_event_relationships_target", "target_event_id"),
         Index("ix_event_relationships_type", "relationship_type"),
-        UniqueConstraint("source_event_id", "target_event_id", "relationship_type", name="uq_event_relationships_unique"),
-        CheckConstraint("source_event_id != target_event_id", name="ck_event_relationships_no_self_ref"),
+        UniqueConstraint(
+            "source_event_id",
+            "target_event_id",
+            "relationship_type",
+            name="uq_event_relationships_unique",
+        ),
+        CheckConstraint(
+            "source_event_id != target_event_id",
+            name="ck_event_relationships_no_self_ref",
+        ),
     )
 
-    meeting_id: Mapped[str] = mapped_column(ForeignKey("meetings.id", ondelete="CASCADE"), index=True)
-    source_event_id: Mapped[str] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), index=True)
-    target_event_id: Mapped[str] = mapped_column(ForeignKey("events.id", ondelete="CASCADE"), index=True)
-    relationship_type: Mapped[EventRelationshipType] = mapped_column(String(32), index=True)
-    confidence: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    source_event_id: Mapped[str] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE")
+    )
+
+    target_event_id: Mapped[str] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE")
+    )
+
+    relationship_type: Mapped[EventRelationshipType] = mapped_column(
+        String(32)
+    )
+
+    confidence: Mapped[float] = mapped_column(
+        Float, default=0.0, nullable=False
+    )
+
     rationale: Mapped[str | None] = mapped_column(Text)
+
     metadata_json: Mapped[dict | None] = mapped_column(JSON)
+
 
 
 class MeetingIntelligenceRun(BaseEntity):

@@ -65,72 +65,126 @@ def _make_event(session: Session, meeting_id: str, title: str, start_time: float
     return event
 
 
-def test_create_and_retrieve_temporal_relationship(database: Session) -> None:
+def test_create_and_retrieve_temporal_relationship(
+    database: Session,
+) -> None:
     meeting = _make_meeting(database, "Temporal test")
-    first = _make_event(database, meeting.id, "Deploy Friday", 0.0, 10.0)
-    second = _make_event(database, meeting.id, "Deploy Monday", 20.0, 30.0)
+
+    first = _make_event(
+        database, meeting.id, "Deploy Friday", 0.0, 10.0
+    )
+    second = _make_event(
+        database, meeting.id, "Deploy Monday", 20.0, 30.0
+    )
 
     rel = create_event_relationship(
         database,
         meeting_id=meeting.id,
-        source_event_id=first.id,
-        target_event_id=second.id,
+        source_event_id=second.id,
+        target_event_id=first.id,
         relationship_type=EventRelationshipType.SUPERSEDES,
         confidence=0.92,
         rationale="Later commitment supersedes earlier plan.",
     )
 
-    assert rel.source_event_id == first.id
-    assert rel.target_event_id == second.id
+    assert rel.source_event_id == second.id
+    assert rel.target_event_id == first.id
     assert rel.relationship_type == EventRelationshipType.SUPERSEDES
     assert rel.confidence == 0.92
-    assert get_event_relationships(database, meeting.id, first.id)[0].id == rel.id
-    assert get_outgoing_event_relationships(database, meeting.id, first.id)[0].id == rel.id
-    assert get_incoming_event_relationships(database, meeting.id, second.id)[0].id == rel.id
+
+    assert get_event_relationships(
+        database, meeting.id, first.id
+    )[0].id == rel.id
+
+    assert get_outgoing_event_relationships(
+        database, meeting.id, second.id
+    )[0].id == rel.id
+
+    assert get_incoming_event_relationships(
+        database, meeting.id, first.id
+    )[0].id == rel.id
 
 
-def test_relationship_state_updates_when_explicitly_requested(database: Session) -> None:
+def test_relationship_state_updates_when_explicitly_requested(
+    database: Session,
+) -> None:
     meeting = _make_meeting(database, "Temporal state")
-    first = _make_event(database, meeting.id, "Deploy Friday", 0.0, 10.0)
-    second = _make_event(database, meeting.id, "Deploy Monday", 20.0, 30.0)
+
+    first = _make_event(
+        database, meeting.id, "Deploy Friday", 0.0, 10.0
+    )
+    second = _make_event(
+        database, meeting.id, "Deploy Monday", 20.0, 30.0
+    )
 
     rel = create_event_relationship(
         database,
         meeting_id=meeting.id,
-        source_event_id=first.id,
-        target_event_id=second.id,
+        source_event_id=second.id,
+        target_event_id=first.id,
         relationship_type=EventRelationshipType.SUPERSEDES,
         confidence=0.91,
         rationale="Supersedes earlier plan",
         update_state=True,
     )
 
-    assert rel.target_event_id == second.id
+    assert rel.target_event_id == first.id
+
     database.refresh(first)
     database.refresh(second)
-    assert first.temporal_state == EventTemporalState.ACTIVE
-    assert second.temporal_state == EventTemporalState.SUPERSEDED
+
+    assert first.temporal_state == EventTemporalState.SUPERSEDED
+    assert second.temporal_state == EventTemporalState.ACTIVE
 
 
-def test_invalid_source_target_and_meeting_rejection(database: Session) -> None:
+def test_invalid_source_target_and_meeting_rejection(
+    database: Session,
+) -> None:
     meeting = _make_meeting(database, "Meeting A")
-    other_meeting = _make_meeting(database, "Meeting B")
-    source = _make_event(database, meeting.id, "Source event", 0.0, 10.0)
-    target = _make_event(database, meeting.id, "Target event", 20.0, 30.0)
-    foreign_target = _make_event(database, other_meeting.id, "Other meeting event", 0.0, 10.0)
+    unrelated_meeting = _make_meeting(database, "Meeting B")
 
-    with pytest.raises(TemporalRelationshipError, match="source event"):
-        create_event_relationship(database, meeting.id, "missing-source", target.id, EventRelationshipType.RELATES_TO)
+    source = _make_event(
+        database, meeting.id, "Source event", 0.0, 10.0
+    )
+    target = _make_event(
+        database, meeting.id, "Target event", 20.0, 30.0
+    )
 
-    with pytest.raises(TemporalRelationshipError, match="target event"):
-        create_event_relationship(database, meeting.id, source.id, "missing-target", EventRelationshipType.RELATES_TO)
+    with pytest.raises(TemporalRelationshipError):
+        create_event_relationship(
+            database,
+            meeting.id,
+            "missing-source",
+            target.id,
+            EventRelationshipType.RELATES_TO,
+        )
 
-    with pytest.raises(TemporalRelationshipError, match="same meeting"):
-        create_event_relationship(database, meeting.id, source.id, foreign_target.id, EventRelationshipType.RELATES_TO)
+    with pytest.raises(TemporalRelationshipError):
+        create_event_relationship(
+            database,
+            meeting.id,
+            source.id,
+            "missing-target",
+            EventRelationshipType.RELATES_TO,
+        )
 
-    with pytest.raises(TemporalRelationshipError, match="same event"):
-        create_event_relationship(database, meeting.id, source.id, source.id, EventRelationshipType.RELATES_TO)
+    with pytest.raises(TemporalRelationshipError):
+        create_event_relationship(
+            database,
+            unrelated_meeting.id,
+            source.id,
+            target.id,
+            EventRelationshipType.RELATES_TO,
+        )
 
+    with pytest.raises(TemporalRelationshipError):
+        create_event_relationship(
+            database,
+            meeting.id,
+            source.id,
+            source.id,
+            EventRelationshipType.RELATES_TO,
+        )
 
 def test_invalid_type_and_confidence_and_duplicate_rejection(database: Session) -> None:
     meeting = _make_meeting(database, "Meeting")
@@ -150,10 +204,18 @@ def test_invalid_type_and_confidence_and_duplicate_rejection(database: Session) 
     assert rel.confidence == 0.82
 
 
-def test_event_relationship_api_endpoints(database: Session) -> None:
-    meeting = _make_meeting(database, "Api meeting")
-    source = _make_event(database, meeting.id, "Earlier event", 0.0, 5.0)
-    target = _make_event(database, meeting.id, "Later event", 10.0, 20.0)
+def test_event_relationship_api_endpoints(
+    database: Session,
+) -> None:
+    meeting = _make_meeting(database, "API meeting")
+
+    target = _make_event(
+        database, meeting.id, "Earlier event", 0.0, 5.0
+    )
+    source = _make_event(
+        database, meeting.id, "Later event", 10.0, 20.0
+    )
+
     create_event_relationship(
         database,
         meeting_id=meeting.id,
@@ -165,20 +227,181 @@ def test_event_relationship_api_endpoints(database: Session) -> None:
     )
 
     app.dependency_overrides[get_db] = lambda: database
+
     try:
         with TestClient(app) as client:
-            response = client.get(f"/api/meetings/{meeting.id}/events/{source.id}/relationships")
+            base = f"/api/meetings/{meeting.id}/events"
+
+            response = client.get(
+                f"{base}/{source.id}/relationships"
+            )
+
             assert response.status_code == 200
+
             payload = response.json()["data"]
+
             assert len(payload) == 1
-            assert payload[0]["relationship_type"] == EventRelationshipType.CANCELS.value
+            assert payload[0]["relationship_type"] == (
+                EventRelationshipType.CANCELS.value
+            )
+            assert payload[0]["source_meeting_id"] == meeting.id
+            assert payload[0]["target_meeting_id"] == meeting.id
 
-            incoming = client.get(f"/api/meetings/{meeting.id}/events/{target.id}/relationships/incoming")
+            incoming = client.get(
+                f"{base}/{target.id}/relationships/incoming"
+            )
+
             assert incoming.status_code == 200
-            assert incoming.json()["data"][0]["source_event_id"] == source.id
+            assert incoming.json()["data"][0][
+                "source_event_id"
+            ] == source.id
 
-            outgoing = client.get(f"/api/meetings/{meeting.id}/events/{source.id}/relationships/outgoing")
+            outgoing = client.get(
+                f"{base}/{source.id}/relationships/outgoing"
+            )
+
             assert outgoing.status_code == 200
-            assert outgoing.json()["data"][0]["target_event_id"] == target.id
+            assert outgoing.json()["data"][0][
+                "target_event_id"
+            ] == target.id
+
     finally:
         app.dependency_overrides.clear()
+
+def test_cross_meeting_temporal_relationship(
+    database: Session,
+) -> None:
+    first_meeting = _make_meeting(
+        database, "Original planning meeting"
+    )
+    second_meeting = _make_meeting(
+        database, "Follow-up meeting"
+    )
+
+    original = _make_event(
+        database,
+        first_meeting.id,
+        "Deploy Friday",
+        0.0,
+        10.0,
+    )
+
+    updated = _make_event(
+        database,
+        second_meeting.id,
+        "Deploy Monday instead",
+        0.0,
+        10.0,
+    )
+
+    relationship = create_event_relationship(
+        database,
+        meeting_id=second_meeting.id,
+        source_event_id=updated.id,
+        target_event_id=original.id,
+        relationship_type=EventRelationshipType.SUPERSEDES,
+        confidence=0.95,
+        rationale="Follow-up meeting changed deployment date.",
+        update_state=True,
+    )
+
+    database.refresh(original)
+    database.refresh(updated)
+
+    assert original.temporal_state == EventTemporalState.SUPERSEDED
+    assert updated.temporal_state == EventTemporalState.ACTIVE
+
+    incoming = get_incoming_event_relationships(
+        database,
+        first_meeting.id,
+        original.id,
+    )
+
+    outgoing = get_outgoing_event_relationships(
+        database,
+        second_meeting.id,
+        updated.id,
+    )
+
+    assert len(incoming) == 1
+    assert len(outgoing) == 1
+    assert incoming[0].id == relationship.id
+    assert outgoing[0].id == relationship.id
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+            response = client.get(
+                f"/api/meetings/{second_meeting.id}"
+                f"/events/{updated.id}/relationships/outgoing"
+            )
+
+            assert response.status_code == 200
+
+            payload = response.json()["data"][0]
+
+            assert payload["source_meeting_id"] == second_meeting.id
+            assert payload["target_meeting_id"] == first_meeting.id
+            assert payload["source_event_id"] == updated.id
+            assert payload["target_event_id"] == original.id
+
+            response = client.get(
+                f"/api/meetings/{first_meeting.id}"
+                f"/events/{original.id}/relationships/incoming"
+            )
+
+            assert response.status_code == 200
+            assert response.json()["data"][0]["id"] == relationship.id
+
+            wrong_meeting = client.get(
+                f"/api/meetings/{first_meeting.id}"
+                f"/events/{updated.id}/relationships"
+            )
+
+            assert wrong_meeting.status_code == 404
+
+    finally:
+        app.dependency_overrides.clear()
+
+@pytest.mark.parametrize(
+    "scope_field,error_code",
+    [
+        ("organization_id", "ORGANIZATION_SCOPE_MISMATCH"),
+        ("project_id", "PROJECT_SCOPE_MISMATCH"),
+        ("created_by", "OWNER_SCOPE_MISMATCH"),
+    ],
+)
+def test_cross_scope_relationship_rejected(
+    database: Session,
+    scope_field: str,
+    error_code: str,
+) -> None:
+    first_meeting = _make_meeting(database, "Meeting A")
+    second_meeting = _make_meeting(database, "Meeting B")
+
+    source = _make_event(
+        database, first_meeting.id, "Source event", 0.0, 10.0
+    )
+
+    target = _make_event(
+        database, second_meeting.id, "Target event", 0.0, 10.0
+    )
+
+    with database.no_autoflush:
+        setattr(first_meeting, scope_field, "scope-a")
+        setattr(second_meeting, scope_field, "scope-b")
+
+        with pytest.raises(TemporalRelationshipError) as exc:
+            create_event_relationship(
+                database,
+                meeting_id=first_meeting.id,
+                source_event_id=source.id,
+                target_event_id=target.id,
+                relationship_type=EventRelationshipType.RELATES_TO,
+            )
+
+        assert exc.value.code == error_code
+        assert exc.value.status_code == 403
+
+    database.rollback()

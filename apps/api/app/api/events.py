@@ -10,6 +10,7 @@ from app.models.entities import (
     Event,
     EventExtractionRun,
     EventExtractionStatus,
+    EventRelationship,
     EventType,
     Meeting,
     Speaker,
@@ -53,12 +54,22 @@ def _error(code: str, message: str, status_code: int) -> JSONResponse:
         content={"success": False, "data": None, "error": {"code": code, "message": message}, "meta": {}},
     )
 
-
 def _event_data(db: Session, event: Event) -> dict:
-    speaker = db.get(Speaker, event.speaker_id) if event.speaker_id else None
+    speaker = (
+        db.get(Speaker, event.speaker_id)
+        if event.speaker_id
+        else None
+    )
+
     evidence = []
+
     for event_evidence, segment in get_event_evidence(db, event.id):
-        evidence_speaker = db.get(Speaker, segment.speaker_id) if segment.speaker_id else None
+        evidence_speaker = (
+            db.get(Speaker, segment.speaker_id)
+            if segment.speaker_id
+            else None
+        )
+
         evidence.append(
             EventEvidenceRead(
                 id=event_evidence.id,
@@ -68,9 +79,14 @@ def _event_data(db: Session, event: Event) -> dict:
                 end_time=event_evidence.evidence_end,
                 text=segment.text,
                 speaker_id=segment.speaker_id,
-                speaker_label=evidence_speaker.label if evidence_speaker else None,
+                speaker_label=(
+                    evidence_speaker.label
+                    if evidence_speaker
+                    else None
+                ),
             )
         )
+
     return MeetingEventRead(
         id=event.id,
         meeting_id=event.meeting_id,
@@ -87,6 +103,31 @@ def _event_data(db: Session, event: Event) -> dict:
         end_time=event.end_time,
         confidence=event.confidence_score,
         evidence=evidence,
+    ).model_dump(mode="json")
+
+def _relationship_data(
+    db: Session,
+    relationship: EventRelationship,
+) -> dict:
+    source_event = db.get(Event, relationship.source_event_id)
+    target_event = db.get(Event, relationship.target_event_id)
+
+    if source_event is None or target_event is None:
+        raise RuntimeError(
+            "Temporal relationship references a missing event"
+        )
+
+    return EventRelationshipRead(
+        id=relationship.id,
+        source_meeting_id=source_event.meeting_id,
+        target_meeting_id=target_event.meeting_id,
+        source_event_id=relationship.source_event_id,
+        target_event_id=relationship.target_event_id,
+        relationship_type=relationship.relationship_type,
+        confidence=relationship.confidence,
+        rationale=relationship.rationale,
+        metadata_json=relationship.metadata_json,
+        created_at=relationship.created_at,
     ).model_dump(mode="json")
 
 
@@ -156,73 +197,82 @@ def read_event(meeting_id: str, event_id: str, db: Session = Depends(get_db)) ->
     return _success(_event_data(db, event))
 
 
-@router.get("/meetings/{meeting_id}/events/{event_id}/relationships", summary="Get temporal relationships for an event")
-def read_event_relationships(meeting_id: str, event_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+@router.get(
+    "/meetings/{meeting_id}/events/{event_id}/relationships",
+    summary="Get temporal relationships for an event",
+)
+def read_event_relationships(
+    meeting_id: str,
+    event_id: str,
+    db: Session = Depends(get_db),
+) -> JSONResponse:
     event = get_event(db, meeting_id, event_id)
+
     if event is None:
-        return _error("EVENT_NOT_FOUND", "Event not found", 404)
-    rows = get_event_relationships(db, meeting_id, event_id)
-    payload = [
-        EventRelationshipRead(
-            id=row.id,
-            meeting_id=row.meeting_id,
-            source_event_id=row.source_event_id,
-            target_event_id=row.target_event_id,
-            relationship_type=row.relationship_type,
-            confidence=row.confidence,
-            rationale=row.rationale,
-            metadata_json=row.metadata_json,
-            created_at=row.created_at,
-        ).model_dump(mode="json")
+        return _error(
+            "EVENT_NOT_FOUND", "Event not found", 404
+        )
+
+    rows = get_event_relationships(
+        db, meeting_id, event_id
+    )
+
+    return _success([
+        _relationship_data(db, row)
         for row in rows
-    ]
-    return _success(payload)
+    ])
 
 
-@router.get("/meetings/{meeting_id}/events/{event_id}/relationships/incoming", summary="Get incoming temporal relationships")
-def read_incoming_event_relationships(meeting_id: str, event_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+@router.get(
+    "/meetings/{meeting_id}/events/{event_id}/relationships/incoming",
+    summary="Get incoming temporal relationships",
+)
+def read_incoming_event_relationships(
+    meeting_id: str,
+    event_id: str,
+    db: Session = Depends(get_db),
+) -> JSONResponse:
     event = get_event(db, meeting_id, event_id)
+
     if event is None:
-        return _error("EVENT_NOT_FOUND", "Event not found", 404)
-    rows = get_incoming_event_relationships(db, meeting_id, event_id)
-    payload = [
-        EventRelationshipRead(
-            id=row.id,
-            meeting_id=row.meeting_id,
-            source_event_id=row.source_event_id,
-            target_event_id=row.target_event_id,
-            relationship_type=row.relationship_type,
-            confidence=row.confidence,
-            rationale=row.rationale,
-            metadata_json=row.metadata_json,
-            created_at=row.created_at,
-        ).model_dump(mode="json")
+        return _error(
+            "EVENT_NOT_FOUND", "Event not found", 404
+        )
+
+    rows = get_incoming_event_relationships(
+        db, meeting_id, event_id
+    )
+
+    return _success([
+        _relationship_data(db, row)
         for row in rows
-    ]
-    return _success(payload)
+    ])
 
 
-@router.get("/meetings/{meeting_id}/events/{event_id}/relationships/outgoing", summary="Get outgoing temporal relationships")
-def read_outgoing_event_relationships(meeting_id: str, event_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+@router.get(
+    "/meetings/{meeting_id}/events/{event_id}/relationships/outgoing",
+    summary="Get outgoing temporal relationships",
+)
+def read_outgoing_event_relationships(
+    meeting_id: str,
+    event_id: str,
+    db: Session = Depends(get_db),
+) -> JSONResponse:
     event = get_event(db, meeting_id, event_id)
+
     if event is None:
-        return _error("EVENT_NOT_FOUND", "Event not found", 404)
-    rows = get_outgoing_event_relationships(db, meeting_id, event_id)
-    payload = [
-        EventRelationshipRead(
-            id=row.id,
-            meeting_id=row.meeting_id,
-            source_event_id=row.source_event_id,
-            target_event_id=row.target_event_id,
-            relationship_type=row.relationship_type,
-            confidence=row.confidence,
-            rationale=row.rationale,
-            metadata_json=row.metadata_json,
-            created_at=row.created_at,
-        ).model_dump(mode="json")
+        return _error(
+            "EVENT_NOT_FOUND", "Event not found", 404
+        )
+
+    rows = get_outgoing_event_relationships(
+        db, meeting_id, event_id
+    )
+
+    return _success([
+        _relationship_data(db, row)
         for row in rows
-    ]
-    return _success(payload)
+    ])
 
 
 @router.get("/meetings/{meeting_id}/events/extraction/status", summary="Get event extraction status")
