@@ -236,3 +236,29 @@ class TemporalValidationResult(BaseModel):
         )
 
 TemporalInferenceResult.model_rebuild()
+
+
+class PersistenceStatus(StrEnum):
+    CREATED = "CREATED"
+    REUSED = "REUSED"
+    SKIPPED = "SKIPPED"
+
+
+class TemporalPersistenceResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_event_id: str
+    target_event_id: str
+
+    status: PersistenceStatus
+
+    relationship_id: str | None = None
+
+    relationship_type: EventRelationshipType
+
+    previous_state: EventTemporalState | None = None
+    current_state: EventTemporalState | None = None
+
+    reasons: list[str] = Field(default_factory=list)
+
+    persistence_version: str = "temporal-persistence-v1"

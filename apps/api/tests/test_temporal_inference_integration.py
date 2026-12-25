@@ -2256,3 +2256,393 @@ def test_pipeline_does_not_persist(
     assert database.scalars(
         select(EventRelationship)
     ).all() == []
+
+
+# Phase 9B.6 — Transactional persistence
+
+from app.schemas.temporal_inference import (
+    PersistenceStatus,
+)
+
+from app.services.temporal_persistence import (
+    persist_temporal_proposal,
+)
+
+
+@pytest.fixture
+def persistence_pair(database, validation_pair):
+    target, source, request, _ = validation_pair
+
+    result = infer_validated_temporal_relationships(
+        database,
+        request,
+        enable_llm=False,
+    )
+
+    assert len(result.proposals) == 1
+
+    proposal = result.proposals[0]
+
+    assert (
+        proposal.disposition
+        == InferenceDisposition.ACCEPTED
+    )
+
+    database.commit()
+
+    return target, source, request, proposal
+
+
+def test_persistence_creates_relationship(
+    database,
+    persistence_pair,
+):
+    target, source, request, proposal = persistence_pair
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.CREATED
+    assert result.relationship_id is not None
+
+    relationship = database.get(
+        EventRelationship,
+        result.relationship_id,
+    )
+
+    assert relationship.source_event_id == source.id
+    assert relationship.target_event_id == target.id
+
+    assert (
+        relationship.relationship_type
+        == EventRelationshipType.SUPERSEDES
+    )
+
+
+def test_persistence_updates_target_state(
+    database,
+    persistence_pair,
+):
+    target, source, request, proposal = persistence_pair
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert (
+        result.previous_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert (
+        result.current_state
+        == EventTemporalState.SUPERSEDED
+    )
+
+    assert (
+        target.temporal_state
+        == EventTemporalState.SUPERSEDED
+    )
+
+    assert (
+        source.temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+
+def test_persistence_idempotent_reuse(
+    database,
+    persistence_pair,
+):
+    _, _, request, proposal = persistence_pair
+
+    first = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    database.commit()
+
+    second = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert first.status == PersistenceStatus.CREATED
+    assert second.status == PersistenceStatus.REUSED
+
+    assert (
+        first.relationship_id
+        == second.relationship_id
+    )
+
+    relationships = database.scalars(
+        select(EventRelationship)
+    ).all()
+
+    assert len(relationships) == 1
+
+
+def test_persistence_metadata(
+    database,
+    persistence_pair,
+):
+    _, _, request, proposal = persistence_pair
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    relationship = database.get(
+        EventRelationship,
+        result.relationship_id,
+    )
+
+    metadata = relationship.metadata_json
+
+    assert metadata["origin"] == "temporal-inference"
+    assert metadata["method"] == "DETERMINISTIC"
+
+    assert (
+        metadata["source_evidence_ids"]
+        == proposal.source_evidence_ids
+    )
+
+    assert (
+        metadata["target_evidence_ids"]
+        == proposal.target_evidence_ids
+    )
+
+    assert metadata["previous_target_state"] == "ACTIVE"
+    assert metadata["current_target_state"] == "SUPERSEDED"
+    assert metadata["state_change_applied"] is True
+
+
+@pytest.mark.parametrize(
+    "disposition",
+    [
+        InferenceDisposition.PROPOSED,
+        InferenceDisposition.REJECTED,
+        InferenceDisposition.ABSTAINED,
+    ],
+)
+def test_persistence_skips_unaccepted(
+    database,
+    persistence_pair,
+    disposition,
+):
+    target, _, request, proposal = persistence_pair
+
+    proposal.disposition = disposition
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.SKIPPED
+
+    assert "PROPOSAL_NOT_ACCEPTED" in result.reasons
+
+    assert target.temporal_state == EventTemporalState.ACTIVE
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []
+
+
+def test_persistence_revalidates_evidence(
+    database,
+    persistence_pair,
+):
+    _, _, request, proposal = persistence_pair
+
+    evidence = database.get(
+        Evidence,
+        proposal.source_evidence_ids[0],
+    )
+
+    evidence.content = "Invalid fabricated evidence."
+
+    database.flush()
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.SKIPPED
+
+    assert "SOURCE_EVIDENCE_INVALID" in result.reasons
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []
+
+
+def test_persistence_revalidates_state(
+    database,
+    persistence_pair,
+):
+    target, _, request, proposal = persistence_pair
+
+    target.temporal_state = EventTemporalState.CANCELLED
+
+    database.flush()
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.SKIPPED
+
+    assert "INVALID_STATE_TRANSITION" in result.reasons
+
+
+def test_persistence_blocks_forged_relationship(
+    database,
+    persistence_pair,
+):
+    target, _, request, proposal = persistence_pair
+
+    proposal.relationship_type = (
+        EventRelationshipType.CANCELS
+    )
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.SKIPPED
+
+    assert "DETERMINISTIC_PROPOSAL_CHANGED" in result.reasons
+
+    assert target.temporal_state == EventTemporalState.ACTIVE
+
+
+def test_persistence_blocks_llm_state_change(
+    database,
+    persistence_pair,
+    monkeypatch,
+):
+    monkeypatch.setattr(
+        settings,
+        "temporal_llm_state_change_requires_review",
+        False,
+    )
+
+    target, _, request, proposal = persistence_pair
+
+    proposal.method = InferenceMethod.LLM_ASSISTED
+    proposal.confidence = 0.99
+
+    result = persist_temporal_proposal(
+        database,
+        request,
+        proposal,
+    )
+
+    assert result.status == PersistenceStatus.SKIPPED
+
+    assert (
+        "LLM_STATE_CHANGE_REQUIRES_REVIEW"
+        in result.reasons
+    )
+
+    assert target.temporal_state == EventTemporalState.ACTIVE
+
+
+def test_persistence_does_not_commit(
+    database,
+    persistence_pair,
+):
+    target, _, request, proposal = persistence_pair
+
+    commits = []
+
+    from sqlalchemy import event as sqlalchemy_event
+
+    def after_commit(session):
+        if not session.in_nested_transaction():
+            commits.append(True)
+
+    sqlalchemy_event.listen(
+        database,
+        "after_commit",
+        after_commit,
+    )
+
+    try:
+        result = persist_temporal_proposal(
+            database,
+            request,
+            proposal,
+        )
+
+        assert result.status == PersistenceStatus.CREATED
+        assert commits == []
+
+    finally:
+        sqlalchemy_event.remove(
+            database,
+            "after_commit",
+            after_commit,
+        )
+
+
+def test_persistence_atomic_failure(
+    database,
+    persistence_pair,
+    monkeypatch,
+):
+    target, _, request, proposal = persistence_pair
+
+    from app.services import temporal_persistence
+
+    original = temporal_persistence.create_event_relationship
+
+    def fail_after_write(*args, **kwargs):
+        original(*args, **kwargs)
+
+        raise RuntimeError(
+            "Simulated failure after relationship creation"
+        )
+
+    monkeypatch.setattr(
+        temporal_persistence,
+        "create_event_relationship",
+        fail_after_write,
+    )
+
+    with pytest.raises(
+        RuntimeError,
+        match="Simulated failure",
+    ):
+        persist_temporal_proposal(
+            database,
+            request,
+            proposal,
+        )
+
+    database.expire_all()
+
+    assert target.temporal_state == EventTemporalState.ACTIVE
+
+    assert database.scalars(
+        select(EventRelationship)
+    ).all() == []

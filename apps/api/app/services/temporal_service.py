@@ -136,6 +136,8 @@ def create_event_relationship(
     rationale: str | None = None,
     metadata: dict | None = None,
     update_state: bool = False,
+    *,
+    commit: bool = True,
 ) -> EventRelationship:
     # meeting_id identifies the caller's anchor event, not both endpoints.
     source_event = _get_event(db, source_event_id, label="source")
@@ -187,8 +189,10 @@ def create_event_relationship(
     if update_state:
         _apply_relationship_state(db, target_event, normalized_type)
 
-    db.commit()
-    db.refresh(relationship)
+    if commit:
+        db.commit()
+        db.refresh(relationship)
+
     return relationship
 
 
