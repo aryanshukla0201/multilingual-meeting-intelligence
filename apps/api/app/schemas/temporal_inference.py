@@ -301,3 +301,94 @@ class MeetingTemporalProcessingResult(BaseModel):
     )
 
     engine_version: str = "temporal-orchestrator-v1"
+
+
+class TemporalInferenceAPIRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str = Field(
+        min_length=1,
+        max_length=100,
+    )
+
+    max_candidates: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+    )
+
+    include_cross_meeting: bool = True
+
+    enable_llm: bool = False
+
+
+class TemporalProcessingAPIRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    extraction_run_id: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=100,
+    )
+
+    max_candidates: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+    )
+
+    include_cross_meeting: bool = True
+
+
+class TemporalTimelineEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event: TemporalEventSnapshot
+
+    incoming_relationship_count: int = Field(
+        default=0, ge=0
+    )
+
+    outgoing_relationship_count: int = Field(
+        default=0, ge=0
+    )
+
+
+class MeetingTemporalTimeline(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    meeting_id: str
+    extraction_run_id: str | None = None
+
+    total: int = Field(default=0, ge=0)
+    limit: int
+    offset: int
+
+    entries: list[TemporalTimelineEntry] = Field(
+        default_factory=list
+    )
+
+
+class MeetingTemporalSummary(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    meeting_id: str
+    extraction_run_id: str | None = None
+
+    total_events: int = 0
+
+    active_events: int = 0
+    superseded_events: int = 0
+    cancelled_events: int = 0
+    completed_events: int = 0
+    reopened_events: int = 0
+
+    total_relationships: int = 0
+    same_meeting_relationships: int = 0
+    cross_meeting_relationships: int = 0
+
+    relationship_type_counts: dict[str, int] = Field(
+        default_factory=dict
+    )
+
+    has_meeting_timestamp: bool = False
