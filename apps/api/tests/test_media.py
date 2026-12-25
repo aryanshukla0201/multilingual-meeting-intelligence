@@ -211,3 +211,140 @@ def test_api_upload_create_and_list(database, media_fixtures: dict[str, Path]) -
     finally:
         media_api._storage = original_factory
         app.dependency_overrides.clear()
+
+
+def test_meeting_timestamp_persistence(
+    database,
+    media_fixtures,
+    monkeypatch,
+):
+    from datetime import datetime, timezone
+
+    import app.api.media as media_api
+
+    session, storage_root = database
+
+    monkeypatch.setattr(
+        media_api,
+        "_storage",
+        lambda: LocalStorageProvider(storage_root),
+    )
+
+    app.dependency_overrides[get_db] = lambda: session
+
+    try:
+        with TestClient(app) as client:
+
+            with media_fixtures["audio"].open("rb") as file:
+
+                response = client.post(
+                    "/api/meetings",
+                    data={
+                        "title": "Timestamped meeting",
+                        "started_at": "2026-12-20T10:00:00+05:30",
+                        "ended_at": "2026-12-20T10:30:00+05:30",
+                    },
+                    files={
+                        "file": (
+                            "meeting.wav",
+                            file,
+                            "audio/wav",
+                        )
+                    },
+                )
+
+            assert response.status_code == 201
+
+            meeting_id = response.json()["data"]["meeting"]["id"]
+
+            session.expire_all()
+
+            meeting = session.get(Meeting, meeting_id)
+
+            assert meeting.started_at.replace(
+                tzinfo=timezone.utc
+            ) == datetime(
+                2026, 12, 20, 4, 30,
+                tzinfo=timezone.utc,
+            )
+
+            assert meeting.ended_at.replace(
+                tzinfo=timezone.utc
+            ) == datetime(
+                2026, 12, 20, 5, 0,
+                tzinfo=timezone.utc,
+            )
+
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.parametrize(
+    "timestamps,error_code",
+    [
+        (
+            {
+                "started_at": "2026-12-20T10:00:00",
+            },
+            "TIMEZONE_REQUIRED",
+        ),
+        (
+            {
+                "ended_at": "2026-12-20T10:00:00Z",
+            },
+            "MEETING_START_REQUIRED",
+        ),
+        (
+            {
+                "started_at": "2026-12-20T11:00:00Z",
+                "ended_at": "2026-12-20T10:00:00Z",
+            },
+            "INVALID_MEETING_CHRONOLOGY",
+        ),
+    ],
+)
+def test_meeting_invalid_timestamps(
+    database,
+    media_fixtures,
+    timestamps,
+    error_code,
+):
+    from sqlalchemy import func, select
+
+    session, _ = database
+
+    app.dependency_overrides[get_db] = lambda: session
+
+    try:
+        with TestClient(app) as client:
+
+            with media_fixtures["audio"].open("rb") as file:
+
+                response = client.post(
+                    "/api/meetings",
+                    data={
+                        "title": "Invalid chronology",
+                        **timestamps,
+                    },
+                    files={
+                        "file": (
+                            "meeting.wav",
+                            file,
+                            "audio/wav",
+                        )
+                    },
+                )
+
+            assert response.status_code == 422
+
+            assert (
+                response.json()["error"]["code"]
+                == error_code
+            )
+
+            assert session.scalar(
+                select(func.count(Meeting.id))
+            ) == 0
+
+    finally:
+        app.dependency_overrides.clear()

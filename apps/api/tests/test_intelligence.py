@@ -240,3 +240,307 @@ def test_intelligence_api_and_worker(database, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(worker, "generate_meeting_intelligence", lambda db, meeting_id, provider: None)
     worker.process_transcription_job({"kind": "meeting_intelligence", "job_id": "job", "meeting_id": meeting.id})
     assert statuses == ["PROCESSING", "COMPLETED"]
+
+
+def test_intelligence_receives_temporal_state(database):
+
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    events[0].temporal_state = EventTemporalState.SUPERSEDED
+
+    database.commit()
+
+    class CapturingProvider(
+        DeterministicFakeIntelligenceProvider
+    ):
+        def synthesize(self, events, meeting_context=None):
+            self.received_events = events
+            return super().synthesize(
+                events,
+                meeting_context,
+            )
+
+    provider = CapturingProvider(
+        intelligence_output(events)
+    )
+
+    generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    received = {
+        event.id: event
+        for event in provider.received_events
+    }
+
+    assert (
+        received[events[0].id].temporal_state
+        == EventTemporalState.SUPERSEDED
+    )
+
+    assert (
+        received[events[1].id].temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+
+def test_intelligence_cache_invalidated_by_temporal_state(
+    database,
+):
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    first = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    events[0].temporal_state = EventTemporalState.SUPERSEDED
+
+    database.commit()
+
+    second = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert second.reused is False
+    assert provider.calls == 2
+
+    assert first.run.id != second.run.id
+
+    assert (
+        first.run.configuration_key
+        != second.run.configuration_key
+    )
+
+    third = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert third.reused is True
+    assert provider.calls == 2
+
+
+def test_intelligence_cache_invalidated_by_event_content(
+    database,
+):
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    first = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    events[0].value = "Monday"
+
+    database.commit()
+
+    second = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert second.reused is False
+    assert provider.calls == 2
+    assert first.run.id != second.run.id
+
+
+def test_intelligence_cache_invalidated_by_meeting_context(
+    database,
+):
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    first = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    meeting.title = "Updated deployment discussion"
+
+    database.commit()
+
+    second = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert second.reused is False
+    assert provider.calls == 2
+    assert first.run.id != second.run.id
+
+
+def test_intelligence_api_cache_invalidation(
+    database,
+    monkeypatch,
+):
+    import app.api.intelligence as intelligence_api
+
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "create_meeting_intelligence_provider",
+        lambda: provider,
+    )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "enqueue_meeting_intelligence_job",
+        lambda meeting_id: JobStatus(
+            "new-intelligence-job",
+            meeting_id,
+            "QUEUED",
+        ),
+    )
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+
+            endpoint = (
+                f"/api/meetings/{meeting.id}"
+                "/intelligence/generate"
+            )
+
+            cached = client.post(endpoint)
+
+            assert cached.status_code == 200
+            assert (
+                cached.json()["data"]["status"]
+                == "COMPLETED"
+            )
+
+            events[0].temporal_state = (
+                EventTemporalState.SUPERSEDED
+            )
+
+            database.commit()
+
+            refreshed = client.post(endpoint)
+
+            assert refreshed.status_code == 202
+
+            assert (
+                refreshed.json()["data"]["status"]
+                == "QUEUED"
+            )
+
+            assert (
+                refreshed.json()["data"]["job_id"]
+                == "new-intelligence-job"
+            )
+
+            generated = generate_meeting_intelligence(
+                database,
+                meeting.id,
+                provider,
+            )
+
+            assert generated.reused is False
+
+            cached_again = client.post(endpoint)
+
+            assert cached_again.status_code == 200
+
+            assert (
+                cached_again.json()["data"]["status"]
+                == "COMPLETED"
+            )
+
+            assert provider.calls == 2
+
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_intelligence_historical_report_retrieval(
+    database,
+):
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    first = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    events[0].temporal_state = (
+        EventTemporalState.COMPLETED
+    )
+
+    database.commit()
+
+    second = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert first.intelligence.id != second.intelligence.id
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+
+            for state in (first, second):
+
+                response = client.get(
+                    f"/api/meetings/{meeting.id}"
+                    f"/intelligence/{state.intelligence.id}"
+                )
+
+                assert response.status_code == 200
+
+                assert (
+                    response.json()["data"]["id"]
+                    == state.intelligence.id
+                )
+
+    finally:
+        app.dependency_overrides.clear()

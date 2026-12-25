@@ -262,3 +262,42 @@ class TemporalPersistenceResult(BaseModel):
     reasons: list[str] = Field(default_factory=list)
 
     persistence_version: str = "temporal-persistence-v1"
+
+
+class TemporalEventProcessingResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: str
+
+    candidate_count: int = 0
+    proposal_count: int = 0
+
+    persistence_results: list[TemporalPersistenceResult] = Field(
+        default_factory=list
+    )
+
+    abstention_reasons: list[str] = Field(
+        default_factory=list
+    )
+
+
+class MeetingTemporalProcessingResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    meeting_id: str
+    extraction_run_id: str
+
+    events_processed: int = 0
+    proposals_generated: int = 0
+
+    relationships_created: int = 0
+    relationships_reused: int = 0
+    relationships_skipped: int = 0
+
+    events_abstained: int = 0
+
+    event_results: list[TemporalEventProcessingResult] = Field(
+        default_factory=list
+    )
+
+    engine_version: str = "temporal-orchestrator-v1"

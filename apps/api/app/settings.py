@@ -50,6 +50,9 @@ class Settings(BaseSettings):
     temporal_inference_min_confidence: float = 0.80
     temporal_deterministic_min_confidence: float = 0.80
     temporal_llm_state_change_requires_review: bool = True
+    temporal_auto_processing_enabled: bool = False
+    temporal_auto_include_cross_meeting: bool = True
+    temporal_auto_max_candidates: int = 20
     database_echo: bool = False
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")

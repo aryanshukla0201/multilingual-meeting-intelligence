@@ -4,6 +4,12 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.temporal_candidates import _snapshot
+
+from app.services.temporal_inference import (
+    _historical_order_valid,
+)
+
 from app.models.entities import (
     Event,
     EventRelationship,
@@ -73,6 +79,71 @@ def _lock_meetings(
     )
 
     db.scalars(statement).all()
+
+
+def _has_newer_state_transition(
+    db: Session,
+    source: Event,
+    target: Event,
+) -> bool:
+
+    relationships = db.scalars(
+        select(EventRelationship).where(
+            EventRelationship.target_event_id == target.id,
+            EventRelationship.relationship_type.in_(
+                STATE_CHANGING_RELATIONSHIPS
+            ),
+        )
+    ).all()
+
+    source_meeting = db.get(
+        Meeting,
+        source.meeting_id,
+    )
+
+    if source_meeting is None:
+        return True
+
+    source_snapshot = _snapshot(
+        source,
+        source_meeting,
+    )
+
+    for relationship in relationships:
+
+        previous_source = db.get(
+            Event,
+            relationship.source_event_id,
+            populate_existing=True,
+        )
+
+        if previous_source is None:
+            return True
+
+        if previous_source.id == source.id:
+            continue
+
+        previous_meeting = db.get(
+            Meeting,
+            previous_source.meeting_id,
+            populate_existing=True,
+        )
+
+        if previous_meeting is None:
+            return True
+
+        previous_snapshot = _snapshot(
+            previous_source,
+            previous_meeting,
+        )
+
+        if not _historical_order_valid(
+            source_snapshot,
+            previous_snapshot,
+        ):
+            return True
+
+    return False
 
 
 def persist_temporal_proposal(
@@ -253,6 +324,15 @@ def persist_temporal_proposal(
                 )
 
             raw_proposal = confirmed
+
+        if changes_state and _has_newer_state_transition(
+            db,
+            source,
+            target,
+        ):
+            return skip(
+                "NEWER_STATE_TRANSITION_EXISTS"
+            )
 
         metadata = {
             "origin": "temporal-inference",

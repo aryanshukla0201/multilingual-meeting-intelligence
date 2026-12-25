@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlalchemy.orm import Session
-
+from datetime import datetime, timezone
 from app.db.session import get_db
 from app.models.entities import Meeting, MeetingStatus, SourceType
 from app.schemas.contracts import MediaAssetRead, MeetingRead
@@ -48,7 +48,12 @@ def _storage() -> StorageProvider:
     return create_storage_provider()
 
 
-@router.post("/meetings", status_code=201, summary="Create a meeting and upload its media")
+
+@router.post(
+    "/meetings",
+    status_code=201,
+    summary="Create a meeting and upload its media",
+)
 async def create_meeting(
     title: str = Form(..., min_length=1, max_length=300),
     file: UploadFile = File(...),
@@ -56,25 +61,87 @@ async def create_meeting(
     organization_id: str | None = Form(None),
     project_id: str | None = Form(None),
     created_by: str | None = Form(None),
+    started_at: datetime | None = Form(None),
+    ended_at: datetime | None = Form(None),
     db: Session = Depends(get_db),
 ) -> JSONResponse:
+
+    for timestamp in (started_at, ended_at):
+
+        if timestamp is not None and (
+            timestamp.tzinfo is None
+            or timestamp.utcoffset() is None
+        ):
+            return _error(
+                "TIMEZONE_REQUIRED",
+                "Meeting timestamps must include a timezone",
+                422,
+            )
+
+    if started_at is not None:
+        started_at = started_at.astimezone(timezone.utc)
+
+    if ended_at is not None:
+        ended_at = ended_at.astimezone(timezone.utc)
+
+    if ended_at is not None and started_at is None:
+        return _error(
+            "MEETING_START_REQUIRED",
+            "Meeting start time is required when end time is supplied",
+            422,
+        )
+
+    if (
+        started_at is not None
+        and ended_at is not None
+        and ended_at < started_at
+    ):
+        return _error(
+            "INVALID_MEETING_CHRONOLOGY",
+            "Meeting end time cannot precede start time",
+            422,
+        )
+
     meeting = Meeting(
         title=title,
         description=description,
         organization_id=organization_id,
         project_id=project_id,
         created_by=created_by,
+        started_at=started_at,
+        ended_at=ended_at,
         source_type=_source_type(file.filename),
         status=MeetingStatus.UPLOADED,
     )
+
     db.add(meeting)
     db.flush()
+
     try:
-        asset = await ingest_media(db, meeting.id, file, _storage())
-        return _success({"meeting": _meeting_data(meeting), "media": _media_data(asset)}, 201)
+        asset = await ingest_media(
+            db,
+            meeting.id,
+            file,
+            _storage(),
+        )
+
+        return _success(
+            {
+                "meeting": _meeting_data(meeting),
+                "media": _media_data(asset),
+            },
+            201,
+        )
+
     except MediaValidationError as exc:
         db.rollback()
-        return _error(exc.code, exc.message, exc.status_code)
+
+        return _error(
+            exc.code,
+            exc.message,
+            exc.status_code,
+        )
+
 
 
 @router.post("/meetings/{meeting_id}/media", status_code=201, summary="Upload media to an existing meeting")

@@ -28,6 +28,8 @@ class MeetingCreate(BaseModel):
     organization_id: str | None = None
     project_id: str | None = None
     created_by: str | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
     source_type: SourceType
     language: str | None = Field(default=None, max_length=32)
     primary_language: str | None = Field(default=None, max_length=32)

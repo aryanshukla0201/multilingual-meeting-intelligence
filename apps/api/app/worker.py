@@ -17,6 +17,10 @@ from app.services.storage import create_storage_provider
 from app.services.speaker_service import SpeakerProcessingError, diarize_media_asset
 from app.services.transcript_service import TranscriptionError, transcribe_media_asset
 from app.settings import settings
+from app.services.temporal_orchestrator import (
+    TemporalOrchestrationError,
+    process_meeting_temporal_intelligence,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -38,9 +42,41 @@ def process_transcription_job(payload: dict) -> None:
         if kind == "meeting_intelligence":
             generate_meeting_intelligence(db, meeting_id, create_meeting_intelligence_provider())
             update_job(job_id, meeting_id, "COMPLETED")
+
         elif kind == "event_extraction":
-            extract_meeting_events(db, meeting_id, create_event_extraction_provider())
-            update_job(job_id, meeting_id, "COMPLETED")
+
+            extraction = extract_meeting_events(
+                db,
+                meeting_id,
+                create_event_extraction_provider(),
+            )
+
+            if settings.temporal_auto_processing_enabled:
+
+                temporal_result = (
+                    process_meeting_temporal_intelligence(
+                        db,
+                        meeting_id,
+                        extraction.run.id,
+                    )
+                )
+
+                db.commit()
+
+                logger.info(
+                    "automatic temporal processing committed "
+                    "meeting_id=%s created=%s reused=%s",
+                    meeting_id,
+                    temporal_result.relationships_created,
+                    temporal_result.relationships_reused,
+                )
+
+            update_job(
+                job_id,
+                meeting_id,
+                "COMPLETED",
+            )
+
         elif kind == "diarization":
             diarize_media_asset(db, media_asset_id, create_diarization_provider(), create_storage_provider())
             update_job(job_id, meeting_id, "DIARIZATION_COMPLETED")
@@ -55,7 +91,9 @@ def process_transcription_job(payload: dict) -> None:
         EventExtractionError,
         EventServiceError,
         IntelligenceError,
+        TemporalOrchestrationError,
     ) as exc:
+        db.rollback()
         failed_status = (
             "FAILED" if kind in {"event_extraction", "meeting_intelligence"} else
             ("DIARIZATION_FAILED" if kind == "diarization" else TranscriptionStatus.TRANSCRIPTION_FAILED)
@@ -70,6 +108,7 @@ def process_transcription_job(payload: dict) -> None:
             str(exc),
         )
     except Exception as exc:
+        db.rollback()
         update_job(job_id, meeting_id, "FAILED" if kind in {"event_extraction", "meeting_intelligence"} else TranscriptionStatus.TRANSCRIPTION_FAILED, "Unexpected worker failure")
         logger.exception(
             "transcription worker failure meeting_id=%s media_asset_id=%s job_id=%s error=%s",

@@ -23,7 +23,8 @@ from app.models.entities import (
     MeetingIntelligenceRun,
     MeetingIntelligenceStatus,
     Speaker,
-)
+    EventTemporalState
+    )
 from app.settings import settings
 
 
@@ -43,6 +44,7 @@ class IntelligenceEventInput(BaseModel):
     end_time: float = Field(ge=0)
     confidence: float | None = Field(default=None, ge=0, le=1)
     evidence_count: int = Field(ge=0)
+    temporal_state: EventTemporalState = EventTemporalState.ACTIVE
 
 
 class IntelligenceItem(BaseModel):
@@ -177,6 +179,7 @@ def _event_inputs(db: Session, meeting_id: str, extraction_run_id: str) -> list[
         IntelligenceEventInput(
             id=event.id,
             event_type=event.event_type,
+            temporal_state=EventTemporalState(event.temporal_state),
             title=event.title,
             subject=event.subject,
             value=event.value,
@@ -189,6 +192,50 @@ def _event_inputs(db: Session, meeting_id: str, extraction_run_id: str) -> list[
         )
         for event in events
     ]
+
+
+def intelligence_snapshot_key(
+    db: Session,
+    meeting_id: str,
+    extraction_run_id: str,
+    provider: MeetingIntelligenceProvider,
+) -> str:
+
+    meeting = db.get(Meeting, meeting_id)
+
+    if meeting is None:
+        raise IntelligenceError("MEETING_NOT_FOUND")
+
+    inputs = _event_inputs(
+        db,
+        meeting_id,
+        extraction_run_id,
+    )
+
+    payload = {
+        "schema_version": "intelligence-temporal-v2",
+        "provider_configuration": (
+            intelligence_configuration_key(provider)
+        ),
+        "meeting_id": meeting_id,
+        "meeting_context": meeting.title,
+        "extraction_run_id": extraction_run_id,
+        "events": [
+            event.model_dump(mode="json")
+            for event in inputs
+        ],
+    }
+
+    serialized = json.dumps(
+        payload,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    return hashlib.sha256(
+        serialized.encode("utf-8")
+    ).hexdigest()
 
 
 def generate_meeting_intelligence(
@@ -210,7 +257,12 @@ def generate_meeting_intelligence(
     if extraction_run is None:
         raise IntelligenceError("Event extraction must be completed before meeting intelligence can be generated")
 
-    configuration_key = intelligence_configuration_key(provider)
+    configuration_key = intelligence_snapshot_key(
+        db,
+        meeting_id,
+        extraction_run.id,
+        provider,
+    )
     run = db.scalar(
         select(MeetingIntelligenceRun).where(
             MeetingIntelligenceRun.meeting_id == meeting_id,

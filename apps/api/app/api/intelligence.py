@@ -12,6 +12,7 @@ from app.models.entities import (
     Meeting,
     MeetingIntelligenceRun,
     MeetingIntelligenceStatus,
+    MeetingIntelligence
 )
 from app.schemas.contracts import (
     IntelligenceGenerateResponse,
@@ -23,8 +24,8 @@ from app.services.intelligence import (
     create_meeting_intelligence_provider,
     get_intelligence,
     get_intelligence_status,
-    intelligence_configuration_key,
-)
+    intelligence_snapshot_key,
+    )
 from app.services.jobs import JobQueueError, enqueue_meeting_intelligence_job
 
 router = APIRouter(prefix="/api", tags=["intelligence"])
@@ -82,7 +83,12 @@ def queue_intelligence(meeting_id: str, db: Session = Depends(get_db)) -> JSONRe
         provider = create_meeting_intelligence_provider()
     except IntelligenceError as exc:
         return _error("INTELLIGENCE_UNAVAILABLE", str(exc), 503)
-    configuration_key = intelligence_configuration_key(provider)
+    configuration_key = intelligence_snapshot_key(
+        db,
+        meeting_id,
+        extraction_run.id,
+        provider,
+    )
     run = db.scalar(
         select(MeetingIntelligenceRun).where(
             MeetingIntelligenceRun.meeting_id == meeting_id,
@@ -149,9 +155,30 @@ def read_intelligence_status(meeting_id: str, db: Session = Depends(get_db)) -> 
     return _success(response.model_dump(mode="json"))
 
 
-@router.get("/meetings/{meeting_id}/intelligence/{intelligence_id}", summary="Get meeting intelligence by ID")
-def read_intelligence_detail(meeting_id: str, intelligence_id: str, db: Session = Depends(get_db)) -> JSONResponse:
-    intelligence = get_intelligence(db, meeting_id)
-    if intelligence is None or intelligence.id != intelligence_id:
-        return _error("INTELLIGENCE_NOT_FOUND", "Meeting intelligence is not available", 404)
-    return _success(_intelligence_data(intelligence))
+@router.get(
+    "/meetings/{meeting_id}/intelligence/{intelligence_id}",
+    summary="Get meeting intelligence by ID",
+)
+def read_intelligence_detail(
+    meeting_id: str,
+    intelligence_id: str,
+    db: Session = Depends(get_db),
+) -> JSONResponse:
+
+    intelligence = db.scalar(
+        select(MeetingIntelligence).where(
+            MeetingIntelligence.id == intelligence_id,
+            MeetingIntelligence.meeting_id == meeting_id,
+        )
+    )
+
+    if intelligence is None:
+        return _error(
+            "INTELLIGENCE_NOT_FOUND",
+            "Meeting intelligence is not available",
+            404,
+        )
+
+    return _success(
+        _intelligence_data(intelligence)
+    )
