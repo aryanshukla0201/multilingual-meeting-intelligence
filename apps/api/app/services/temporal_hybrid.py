@@ -7,6 +7,14 @@ from app.models.entities import Event, Meeting
 
 from app.settings import settings
 
+from app.services.temporal_safety import (
+    relationship_safety_reasons,
+)
+
+from app.services.temporal_inference import (
+    _event_text,
+)
+
 from app.schemas.temporal_inference import (
     InferenceMethod,
     LLMTemporalInferenceOutput,
@@ -35,7 +43,7 @@ from app.services.temporal_llm import (
 )
 
 
-ENGINE_VERSION = "temporal-hybrid-v1"
+ENGINE_VERSION = "temporal-hybrid-v1.1"
 
 
 FALLBACK_ELIGIBLE_REASONS = {
@@ -216,6 +224,17 @@ def infer_hybrid_temporal_relationships(
         return result
 
     target = selected.event
+
+    safety_reasons = relationship_safety_reasons(
+        source_text=_event_text(source),
+        target_text=_event_text(target),
+    )
+
+    if safety_reasons:
+        result.abstention_reasons.extend(
+            safety_reasons
+        )
+        return result
 
     if not _historical_order_valid(
         source,

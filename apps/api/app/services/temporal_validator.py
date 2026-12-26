@@ -10,6 +10,14 @@ from app.services.temporal_candidates import (
     retrieve_temporal_candidates,
 )
 
+from app.services.temporal_safety import (
+    relationship_safety_reasons,
+)
+
+from app.services.temporal_inference import (
+    _event_text,
+)
+
 from app.models.entities import (
     Evidence,
     EvidenceType,
@@ -54,7 +62,7 @@ from app.services.evidence_service import (
 from app.settings import settings
 
 
-VALIDATOR_VERSION = "temporal-validator-v1"
+VALIDATOR_VERSION = "temporal-validator-v1.1"
 
 
 STATE_CHANGING_RELATIONSHIPS = {
@@ -388,6 +396,17 @@ def validate_temporal_proposal(
         )
 
     relationship_type = proposal.relationship_type
+
+    if relationship_type in STATE_CHANGING_RELATIONSHIPS:
+        safety_reasons = relationship_safety_reasons(
+            source_text=_event_text(source_snapshot),
+            target_text=_event_text(target_snapshot),
+        )
+
+        if safety_reasons:
+            return abstain(
+                ValidationReason.SEMANTIC_SAFETY_VIOLATION
+            )
 
     if not _compatible_event_types(
         relationship_type,

@@ -40,8 +40,36 @@ def process_transcription_job(payload: dict) -> None:
     db = SessionLocal()
     try:
         if kind == "meeting_intelligence":
-            generate_meeting_intelligence(db, meeting_id, create_meeting_intelligence_provider())
-            update_job(job_id, meeting_id, "COMPLETED")
+
+            generation_run_id = payload.get(
+                "generation_run_id"
+            )
+
+            expected_snapshot_key = payload.get(
+                "expected_snapshot_key"
+            )
+
+            if (
+                not generation_run_id
+                or not expected_snapshot_key
+            ):
+                raise IntelligenceError(
+                    "INVALID_INTELLIGENCE_JOB_PAYLOAD"
+                )
+
+            generate_meeting_intelligence(
+                db,
+                meeting_id,
+                create_meeting_intelligence_provider(),
+                generation_run_id=generation_run_id,
+                expected_snapshot_key=expected_snapshot_key,
+            )
+
+            update_job(
+                job_id,
+                meeting_id,
+                "COMPLETED",
+            )
 
         elif kind == "event_extraction":
 

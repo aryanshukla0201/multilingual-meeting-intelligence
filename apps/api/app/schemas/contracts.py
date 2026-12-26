@@ -1,5 +1,5 @@
 from datetime import datetime
-
+from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.models.entities import (
@@ -216,6 +216,11 @@ class MeetingIntelligenceRead(BaseModel):
     sections: dict
     generated_at: datetime | None
     created_at: datetime
+    freshness: Literal[
+        "CURRENT",
+        "STALE",
+        "UNKNOWN",
+    ] = "UNKNOWN"
 
 
 class MeetingIntelligenceStatusRead(BaseModel):

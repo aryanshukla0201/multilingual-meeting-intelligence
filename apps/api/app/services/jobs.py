@@ -85,21 +85,59 @@ def enqueue_event_extraction_job(meeting_id: str) -> JobStatus:
     return JobStatus(job_id, meeting_id, "QUEUED")
 
 
-def enqueue_meeting_intelligence_job(meeting_id: str) -> JobStatus:
+def enqueue_meeting_intelligence_job(
+    meeting_id: str,
+    *,
+    generation_run_id: str,
+    expected_snapshot_key: str,
+) -> JobStatus:
+
     job_id = str(uuid4())
-    payload = {"kind": "meeting_intelligence", "job_id": job_id, "meeting_id": meeting_id}
+
+    payload = {
+        "kind": "meeting_intelligence",
+        "job_id": job_id,
+        "meeting_id": meeting_id,
+        "generation_run_id": generation_run_id,
+        "expected_snapshot_key": expected_snapshot_key,
+    }
+
     client = _redis()
+
     try:
-        client.hset(
-            f"meeting-intelligence:job:{job_id}",
-            mapping={"job_id": job_id, "meeting_id": meeting_id, "status": "QUEUED"},
-        )
-        client.lpush(settings.transcription_queue, json.dumps(payload))
+        with client.pipeline(transaction=True) as pipeline:
+
+            pipeline.hset(
+                f"meeting-intelligence:job:{job_id}",
+                mapping={
+                    "job_id": job_id,
+                    "meeting_id": meeting_id,
+                    "status": "QUEUED",
+                    "generation_run_id": generation_run_id,
+                    "expected_snapshot_key": expected_snapshot_key,
+                },
+            )
+
+            pipeline.lpush(
+                settings.transcription_queue,
+                json.dumps(payload),
+            )
+
+            pipeline.execute()
+
     except Exception as exc:
-        raise JobQueueError("Meeting intelligence queue is unavailable") from exc
+        raise JobQueueError(
+            "Meeting intelligence queue is unavailable"
+        ) from exc
+
     finally:
         client.close()
-    return JobStatus(job_id, meeting_id, "QUEUED")
+
+    return JobStatus(
+        job_id,
+        meeting_id,
+        "QUEUED",
+    )
 
 
 def update_job(job_id: str, meeting_id: str, status: str | TranscriptionStatus, error: str | None = None) -> None:

@@ -208,7 +208,7 @@ def test_intelligence_api_and_worker(database, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(
         intelligence_api,
         "enqueue_meeting_intelligence_job",
-        lambda meeting_id: JobStatus("intelligence-job", meeting_id, "QUEUED"),
+        lambda meeting_id, **kwargs: JobStatus("intelligence-job", meeting_id, "QUEUED"),
     )
     app.dependency_overrides[get_db] = lambda: database
     try:
@@ -237,9 +237,38 @@ def test_intelligence_api_and_worker(database, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(worker, "SessionLocal", lambda: DummySession())
     monkeypatch.setattr(worker, "update_job", lambda job_id, meeting_id, status, error=None: statuses.append(status.value if hasattr(status, "value") else status))
     monkeypatch.setattr(worker, "create_meeting_intelligence_provider", lambda: provider)
-    monkeypatch.setattr(worker, "generate_meeting_intelligence", lambda db, meeting_id, provider: None)
-    worker.process_transcription_job({"kind": "meeting_intelligence", "job_id": "job", "meeting_id": meeting.id})
+    received = {}
+
+    def fake_generate(
+        db,
+        meeting_id,
+        provider,
+        **kwargs,
+    ):
+        received.update(kwargs)
+
+    monkeypatch.setattr(
+        worker,
+        "generate_meeting_intelligence",
+        fake_generate,
+    )
+
+    worker.process_transcription_job(
+        {
+            "kind": "meeting_intelligence",
+            "job_id": "job",
+            "meeting_id": meeting.id,
+            "generation_run_id": "test-run",
+            "expected_snapshot_key": "test-key",
+        }
+    )
+
     assert statuses == ["PROCESSING", "COMPLETED"]
+
+    assert received == {
+        "generation_run_id": "test-run",
+        "expected_snapshot_key": "test-key",
+    }
 
 
 def test_intelligence_receives_temporal_state(database):
@@ -424,7 +453,7 @@ def test_intelligence_api_cache_invalidation(
     monkeypatch.setattr(
         intelligence_api,
         "enqueue_meeting_intelligence_job",
-        lambda meeting_id: JobStatus(
+        lambda meeting_id, **kwargs: JobStatus(
             "new-intelligence-job",
             meeting_id,
             "QUEUED",
@@ -541,6 +570,631 @@ def test_intelligence_historical_report_retrieval(
                     response.json()["data"]["id"]
                     == state.intelligence.id
                 )
+
+    finally:
+        app.dependency_overrides.clear()
+
+def test_generation_captures_event_inputs_once(
+    database,
+    monkeypatch,
+):
+    import app.services.intelligence as service
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    original = service._event_inputs
+    calls = []
+
+    def tracked_inputs(db, meeting_id, extraction_run_id):
+        calls.append((meeting_id, extraction_run_id))
+
+        return original(
+            db,
+            meeting_id,
+            extraction_run_id,
+        )
+
+    monkeypatch.setattr(
+        service,
+        "_event_inputs",
+        tracked_inputs,
+    )
+
+    state = service.generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert state.intelligence is not None
+    assert len(calls) == 1
+    assert provider.calls == 1
+
+def test_report_key_matches_provider_inputs(database):
+    import app.services.intelligence as service
+
+    meeting, events = create_event_fixture(database)
+
+    class CapturingProvider(
+        DeterministicFakeIntelligenceProvider
+    ):
+        def synthesize(self, events, meeting_context=None):
+            self.received_events = [
+                event.model_copy(deep=True)
+                for event in events
+            ]
+
+            self.received_context = meeting_context
+
+            return super().synthesize(
+                events,
+                meeting_context,
+            )
+
+    provider = CapturingProvider(
+        intelligence_output(events)
+    )
+
+    state = service.generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    expected_key = service._snapshot_key_from_inputs(
+        meeting_id=meeting.id,
+        meeting_context=provider.received_context,
+        extraction_run_id=events[0].extraction_run_id,
+        provider=provider,
+        inputs=provider.received_events,
+    )
+
+    assert state.run.configuration_key == expected_key
+
+    assert (
+        state.intelligence.configuration_key
+        == expected_key
+    )
+
+def test_snapshot_preserved_during_generation(
+    database,
+):
+    import app.services.intelligence as service
+
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    class ChangingProvider(
+        DeterministicFakeIntelligenceProvider
+    ):
+        def synthesize(self, inputs, meeting_context=None):
+
+            self.received_events = [
+                event.model_copy(deep=True)
+                for event in inputs
+            ]
+
+            self.received_context = meeting_context
+
+            # Simulate a state change during LLM synthesis.
+            events[0].temporal_state = (
+                EventTemporalState.COMPLETED
+            )
+
+            meeting.title = "Updated meeting context"
+
+            database.commit()
+
+            return super().synthesize(
+                inputs,
+                meeting_context,
+            )
+
+    provider = ChangingProvider(
+        intelligence_output(events)
+    )
+
+    state = service.generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    captured_key = service._snapshot_key_from_inputs(
+        meeting_id=meeting.id,
+        meeting_context=provider.received_context,
+        extraction_run_id=events[0].extraction_run_id,
+        provider=provider,
+        inputs=provider.received_events,
+    )
+
+    current_key = service.intelligence_snapshot_key(
+        database,
+        meeting.id,
+        events[0].extraction_run_id,
+        provider,
+    )
+
+    assert (
+        provider.received_events[0].temporal_state
+        == EventTemporalState.ACTIVE
+    )
+
+    assert (
+        events[0].temporal_state
+        == EventTemporalState.COMPLETED
+    )
+
+    assert state.intelligence.configuration_key == captured_key
+
+    assert captured_key != current_key
+
+def test_queued_snapshot_generation(database):
+    from app.services.intelligence import (
+        intelligence_snapshot_key,
+    )
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    key = intelligence_snapshot_key(
+        database,
+        meeting.id,
+        events[0].extraction_run_id,
+        provider,
+    )
+
+    run = MeetingIntelligenceRun(
+        meeting_id=meeting.id,
+        provider=provider.name,
+        provider_model=provider.model_name,
+        configuration_key=key,
+        status=MeetingIntelligenceStatus.QUEUED,
+    )
+
+    database.add(run)
+    database.commit()
+
+    state = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+        generation_run_id=run.id,
+        expected_snapshot_key=key,
+    )
+
+    assert state.run.id == run.id
+
+    assert (
+        state.run.status
+        == MeetingIntelligenceStatus.COMPLETED
+    )
+
+    assert state.intelligence.configuration_key == key
+
+    assert provider.calls == 1
+
+def test_queued_snapshot_change_rejected(database):
+    from app.models.entities import EventTemporalState
+
+    from app.services.intelligence import (
+        intelligence_snapshot_key,
+    )
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    key = intelligence_snapshot_key(
+        database,
+        meeting.id,
+        events[0].extraction_run_id,
+        provider,
+    )
+
+    run = MeetingIntelligenceRun(
+        meeting_id=meeting.id,
+        provider=provider.name,
+        provider_model=provider.model_name,
+        configuration_key=key,
+        status=MeetingIntelligenceStatus.QUEUED,
+    )
+
+    database.add(run)
+    database.commit()
+
+    events[0].temporal_state = (
+        EventTemporalState.COMPLETED
+    )
+
+    database.commit()
+
+    with pytest.raises(
+        IntelligenceError,
+        match="INTELLIGENCE_SNAPSHOT_CHANGED",
+    ):
+        generate_meeting_intelligence(
+            database,
+            meeting.id,
+            provider,
+            generation_run_id=run.id,
+            expected_snapshot_key=key,
+        )
+
+    database.refresh(run)
+
+    assert (
+        run.status
+        == MeetingIntelligenceStatus.FAILED
+    )
+
+    assert run.error == "INTELLIGENCE_SNAPSHOT_CHANGED"
+
+    assert provider.calls == 0
+
+    assert database.scalar(
+        select(func.count(MeetingIntelligence.id))
+        .where(
+            MeetingIntelligence.meeting_id == meeting.id
+        )
+    ) == 0
+
+    # A fresh request can still succeed.
+    refreshed = generate_meeting_intelligence(
+        database,
+        meeting.id,
+        provider,
+    )
+
+    assert refreshed.run.id != run.id
+
+    assert (
+        refreshed.run.status
+        == MeetingIntelligenceStatus.COMPLETED
+    )
+
+def test_intelligence_queue_commits_before_publish(
+    database,
+    monkeypatch,
+):
+    import app.api.intelligence as intelligence_api
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "create_meeting_intelligence_provider",
+        lambda: provider,
+    )
+
+    published = []
+
+    def fake_enqueue(
+        meeting_id,
+        *,
+        generation_run_id,
+        expected_snapshot_key,
+    ):
+
+        with Session(database.get_bind()) as observer:
+
+            run = observer.get(
+                MeetingIntelligenceRun,
+                generation_run_id,
+            )
+
+            assert run is not None
+
+            assert run.meeting_id == meeting_id
+
+            assert (
+                run.status
+                == MeetingIntelligenceStatus.QUEUED
+            )
+
+            assert (
+                run.configuration_key
+                == expected_snapshot_key
+            )
+
+        published.append(generation_run_id)
+
+        return JobStatus(
+            "committed-job",
+            meeting_id,
+            "QUEUED",
+        )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "enqueue_meeting_intelligence_job",
+        fake_enqueue,
+    )
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+
+            response = client.post(
+                f"/api/meetings/{meeting.id}"
+                "/intelligence/generate"
+            )
+
+            assert response.status_code == 202
+
+            assert len(published) == 1
+
+    finally:
+        app.dependency_overrides.clear()
+
+def test_intelligence_queue_failure_retryable(
+    database,
+    monkeypatch,
+):
+    import app.api.intelligence as intelligence_api
+
+    from app.services.jobs import JobQueueError
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "create_meeting_intelligence_provider",
+        lambda: provider,
+    )
+
+    def failing_enqueue(*args, **kwargs):
+        raise JobQueueError("Redis unavailable")
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "enqueue_meeting_intelligence_job",
+        failing_enqueue,
+    )
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+
+            endpoint = (
+                f"/api/meetings/{meeting.id}"
+                "/intelligence/generate"
+            )
+
+            failed = client.post(endpoint)
+
+            assert failed.status_code == 503
+
+            run = database.scalar(
+                select(MeetingIntelligenceRun).where(
+                    MeetingIntelligenceRun.meeting_id
+                    == meeting.id
+                )
+            )
+
+            assert (
+                run.status
+                == MeetingIntelligenceStatus.FAILED
+            )
+
+            run_id = run.id
+
+            monkeypatch.setattr(
+                intelligence_api,
+                "enqueue_meeting_intelligence_job",
+                lambda meeting_id, **kwargs: JobStatus(
+                    "retry-job",
+                    meeting_id,
+                    "QUEUED",
+                ),
+            )
+
+            retried = client.post(endpoint)
+
+            assert retried.status_code == 202
+
+            database.refresh(run)
+
+            assert run.id == run_id
+
+            assert (
+                run.status
+                == MeetingIntelligenceStatus.QUEUED
+            )
+
+            assert run.error is None
+
+    finally:
+        app.dependency_overrides.clear()
+
+def test_intelligence_freshness_current(database):
+    from app.services.intelligence import (
+        get_intelligence_freshness,
+    )
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    state = generate_meeting_intelligence(
+        database, meeting.id, provider
+    )
+
+    assert get_intelligence_freshness(
+        database, state.intelligence, provider
+    ) == "CURRENT"
+
+
+def test_intelligence_freshness_after_temporal_change(database):
+    from app.models.entities import EventTemporalState
+    from app.services.intelligence import (
+        get_intelligence_freshness,
+    )
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    state = generate_meeting_intelligence(
+        database, meeting.id, provider
+    )
+
+    events[0].temporal_state = EventTemporalState.COMPLETED
+    database.commit()
+
+    assert get_intelligence_freshness(
+        database, state.intelligence, provider
+    ) == "STALE"
+
+
+def test_intelligence_freshness_provider_change(database):
+    from app.services.intelligence import (
+        get_intelligence_freshness,
+    )
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    state = generate_meeting_intelligence(
+        database, meeting.id, provider
+    )
+
+    provider.model_name = "updated-model"
+
+    assert get_intelligence_freshness(
+        database, state.intelligence, provider
+    ) == "STALE"
+
+
+def test_intelligence_api_freshness_lifecycle(
+    database,
+    monkeypatch,
+):
+    import app.api.intelligence as intelligence_api
+    from app.models.entities import EventTemporalState
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    first = generate_meeting_intelligence(
+        database, meeting.id, provider
+    )
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "create_meeting_intelligence_provider",
+        lambda: provider,
+    )
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    endpoint = f"/api/meetings/{meeting.id}/intelligence"
+
+    try:
+        with TestClient(app) as client:
+
+            current = client.get(endpoint)
+
+            assert current.status_code == 200
+            assert current.json()["data"]["freshness"] == "CURRENT"
+
+            events[0].temporal_state = EventTemporalState.COMPLETED
+            database.commit()
+
+            stale = client.get(endpoint)
+
+            assert stale.status_code == 200
+            assert stale.json()["data"]["freshness"] == "STALE"
+
+            second = generate_meeting_intelligence(
+                database, meeting.id, provider
+            )
+
+            refreshed = client.get(endpoint)
+
+            assert refreshed.status_code == 200
+            assert refreshed.json()["data"]["freshness"] == "CURRENT"
+            assert refreshed.json()["data"]["id"] == second.intelligence.id
+
+            historical = client.get(
+                f"{endpoint}/{first.intelligence.id}"
+            )
+
+            assert historical.status_code == 200
+            assert historical.json()["data"]["freshness"] == "STALE"
+            assert historical.json()["data"]["id"] == first.intelligence.id
+
+    finally:
+        app.dependency_overrides.clear()
+
+
+def test_intelligence_freshness_unknown(
+    database,
+    monkeypatch,
+):
+    import app.api.intelligence as intelligence_api
+
+    meeting, events = create_event_fixture(database)
+
+    provider = DeterministicFakeIntelligenceProvider(
+        intelligence_output(events)
+    )
+
+    state = generate_meeting_intelligence(
+        database, meeting.id, provider
+    )
+
+    def unavailable_provider():
+        raise IntelligenceError("Provider unavailable")
+
+    monkeypatch.setattr(
+        intelligence_api,
+        "create_meeting_intelligence_provider",
+        unavailable_provider,
+    )
+
+    app.dependency_overrides[get_db] = lambda: database
+
+    try:
+        with TestClient(app) as client:
+
+            response = client.get(
+                f"/api/meetings/{meeting.id}/intelligence"
+            )
+
+            assert response.status_code == 200
+            assert response.json()["data"]["freshness"] == "UNKNOWN"
+            assert response.json()["data"]["id"] == state.intelligence.id
 
     finally:
         app.dependency_overrides.clear()

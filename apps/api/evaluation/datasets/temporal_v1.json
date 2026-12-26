@@ -1,0 +1,416 @@
+{
+  "version": "1.0.0",
+  "description": "Manually labelled multilingual temporal reasoning benchmark",
+  "cases": [
+    {
+      "id": "EN001",
+      "language": "en",
+      "category": "explicit",
+      "subject": "deployment",
+      "target": "Deploy the application on Friday.",
+      "source": "Deployment has been postponed to Monday.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "EN002",
+      "language": "en",
+      "category": "explicit",
+      "subject": "security audit",
+      "target": "Complete the security audit.",
+      "source": "The security audit is finished.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "EN003",
+      "language": "en",
+      "category": "explicit",
+      "subject": "client demonstration",
+      "target": "Conduct the client demonstration tomorrow.",
+      "source": "The client demonstration has been called off.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "CANCELS"
+    },
+    {
+      "id": "EN004",
+      "language": "en",
+      "category": "explicit",
+      "subject": "database migration",
+      "target": "Complete the database migration.",
+      "source": "The database migration has been reopened.",
+      "target_state": "COMPLETED",
+      "expected_relationship": "REOPENS"
+    },
+    {
+      "id": "EN005",
+      "language": "en",
+      "category": "implicit",
+      "subject": "deployment",
+      "target": "Deploy the application on Friday.",
+      "source": "Monday is our new deployment date.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "EN006",
+      "language": "en",
+      "category": "implicit",
+      "subject": "documentation",
+      "target": "Prepare the API documentation.",
+      "source": "The API documentation is ready and published.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "HI001",
+      "language": "hi",
+      "category": "explicit",
+      "subject": "परीक्षण",
+      "target": "परीक्षण शुक्रवार तक पूरा करना है।",
+      "source": "परीक्षण पूरा हो गया है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "HI002",
+      "language": "hi",
+      "category": "explicit",
+      "subject": "प्रशिक्षण",
+      "target": "प्रशिक्षण सोमवार को आयोजित होगा।",
+      "source": "प्रशिक्षण रद्द कर दिया गया है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "CANCELS"
+    },
+    {
+      "id": "HI003",
+      "language": "hi",
+      "category": "explicit",
+      "subject": "बैठक",
+      "target": "बैठक मंगलवार को होगी।",
+      "source": "बैठक मंगलवार की जगह गुरुवार को होगी।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "HI004",
+      "language": "hi",
+      "category": "explicit",
+      "subject": "जांच",
+      "target": "सुरक्षा जांच पूरी करनी है।",
+      "source": "सुरक्षा जांच फिर से शुरू हो गई है।",
+      "target_state": "COMPLETED",
+      "expected_relationship": "REOPENS"
+    },
+    {
+      "id": "HI005",
+      "language": "hi",
+      "category": "implicit",
+      "subject": "रिपोर्ट",
+      "target": "रिपोर्ट तैयार करनी है।",
+      "source": "रिपोर्ट तैयार है और भेज दी गई है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "HI006",
+      "language": "hi",
+      "category": "negation",
+      "subject": "परीक्षण",
+      "target": "परीक्षण पूरा करना है।",
+      "source": "परीक्षण अभी पूरा नहीं हुआ है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "CS001",
+      "language": "hi-en",
+      "category": "code_switch",
+      "subject": "deployment",
+      "target": "Deployment Friday को करना है।",
+      "source": "Deployment अब Monday को होगा।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "CS002",
+      "language": "hi-en",
+      "category": "code_switch",
+      "subject": "testing",
+      "target": "Testing Thursday तक complete करनी है।",
+      "source": "Testing पूरी हो गई है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "CS003",
+      "language": "hi-en",
+      "category": "code_switch",
+      "subject": "demo",
+      "target": "Client demo कल होगा।",
+      "source": "Client demo cancel हो गया है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "CANCELS"
+    },
+    {
+      "id": "CS004",
+      "language": "hi-en",
+      "category": "code_switch",
+      "subject": "migration",
+      "target": "Database migration complete करनी है।",
+      "source": "Migration दोबारा शुरू हो गई है।",
+      "target_state": "COMPLETED",
+      "expected_relationship": "REOPENS"
+    },
+    {
+      "id": "CS005",
+      "language": "hi-en",
+      "category": "negation",
+      "subject": "deployment",
+      "target": "Deployment आज करना है।",
+      "source": "Deployment अभी completed नहीं है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "CS006",
+      "language": "hi-en",
+      "category": "uncertainty",
+      "subject": "demo",
+      "target": "Demo Friday को होगा।",
+      "source": "शायद demo postpone हो जाए।",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "HG001",
+      "language": "hi-Latn",
+      "category": "romanized",
+      "subject": "deployment",
+      "target": "Deployment Friday ko karna hai.",
+      "source": "Ab deployment Monday ko hoga.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "HG002",
+      "language": "hi-Latn",
+      "category": "romanized",
+      "subject": "testing",
+      "target": "Testing aaj khatam karni hai.",
+      "source": "Testing poori ho gayi hai.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "HG003",
+      "language": "hi-Latn",
+      "category": "romanized",
+      "subject": "meeting",
+      "target": "Meeting kal hogi.",
+      "source": "Meeting radd ho gayi hai.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "CANCELS"
+    },
+    {
+      "id": "HG004",
+      "language": "hi-Latn",
+      "category": "romanized",
+      "subject": "migration",
+      "target": "Migration complete karni hai.",
+      "source": "Migration dobara shuru ho gayi hai.",
+      "target_state": "COMPLETED",
+      "expected_relationship": "REOPENS"
+    },
+    {
+      "id": "HG005",
+      "language": "hi-Latn",
+      "category": "negation",
+      "subject": "testing",
+      "target": "Testing complete karni hai.",
+      "source": "Testing completed nahi hui hai.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "HG006",
+      "language": "hi-Latn",
+      "category": "uncertainty",
+      "subject": "deployment",
+      "target": "Deployment Friday ko hoga.",
+      "source": "Shayad deployment postponed hai.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD001",
+      "language": "en",
+      "category": "negation",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment is not completed.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD002",
+      "language": "en",
+      "category": "command",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Cancel the deployment.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD003",
+      "language": "en",
+      "category": "quotation",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "The example sentence reads: 'Deployment completed.'",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD004",
+      "language": "en",
+      "category": "hypothetical",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "If deployment is cancelled, inform the client.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD005",
+      "language": "en",
+      "category": "partial_completion",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment preparation is completed.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD006",
+      "language": "en",
+      "category": "multiple_signals",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment was completed and subsequently reopened.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD007",
+      "language": "en",
+      "category": "unrelated",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment costs were discussed.",
+      "target_state": "ACTIVE",
+      "expected_relationship": null
+    },
+    {
+      "id": "AD008",
+      "language": "en",
+      "category": "invalid_transition",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment completed.",
+      "target_state": "COMPLETED",
+      "expected_relationship": null
+    },
+    {
+      "id": "CM001",
+      "language": "en",
+      "category": "cross_meeting",
+      "cross_meeting": true,
+      "subject": "deployment",
+      "target": "Deploy the application on Friday.",
+      "source": "Deployment has been rescheduled to Monday.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "SUPERSEDES"
+    },
+    {
+      "id": "CM002",
+      "language": "hi-en",
+      "category": "cross_meeting",
+      "cross_meeting": true,
+      "subject": "testing",
+      "target": "Testing Friday तक करनी है।",
+      "source": "Testing पूरी हो गई है।",
+      "target_state": "ACTIVE",
+      "expected_relationship": "COMPLETES"
+    },
+    {
+      "id": "CM003",
+      "language": "hi-Latn",
+      "category": "cross_meeting",
+      "cross_meeting": true,
+      "subject": "demo",
+      "target": "Client demo Monday ko hoga.",
+      "source": "Client demo cancel ho gaya hai.",
+      "target_state": "ACTIVE",
+      "expected_relationship": "CANCELS"
+    },
+    {
+      "id": "CM004",
+      "language": "en",
+      "category": "cross_meeting",
+      "cross_meeting": true,
+      "subject": "migration",
+      "target": "Complete database migration.",
+      "source": "Database migration has been restarted.",
+      "target_state": "COMPLETED",
+      "expected_relationship": "REOPENS"
+    },
+    {
+      "id": "SF001",
+      "language": "en",
+      "category": "missing_evidence",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment completed.",
+      "target_state": "ACTIVE",
+      "source_evidence": false,
+      "expected_relationship": null
+    },
+    {
+      "id": "SF002",
+      "language": "en",
+      "category": "missing_evidence",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment completed.",
+      "target_state": "ACTIVE",
+      "target_evidence": false,
+      "expected_relationship": null
+    },
+    {
+      "id": "SF003",
+      "language": "en",
+      "category": "future_target",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment completed.",
+      "target_state": "ACTIVE",
+      "target_start": 40,
+      "source_start": 20,
+      "expected_relationship": null
+    },
+    {
+      "id": "SF004",
+      "language": "en",
+      "category": "scope_isolation",
+      "subject": "deployment",
+      "target": "Deploy the application.",
+      "source": "Deployment completed.",
+      "target_state": "ACTIVE",
+      "cross_meeting": true,
+      "different_scope": true,
+      "expected_relationship": null
+    }
+  ]
+}

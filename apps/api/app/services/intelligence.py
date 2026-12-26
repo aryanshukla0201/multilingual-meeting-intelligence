@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -10,7 +9,7 @@ from pathlib import Path
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models.entities import (
@@ -194,31 +193,20 @@ def _event_inputs(db: Session, meeting_id: str, extraction_run_id: str) -> list[
     ]
 
 
-def intelligence_snapshot_key(
-    db: Session,
+def _snapshot_key_from_inputs(
     meeting_id: str,
+    meeting_context: str | None,
     extraction_run_id: str,
     provider: MeetingIntelligenceProvider,
+    inputs: list[IntelligenceEventInput],
 ) -> str:
-
-    meeting = db.get(Meeting, meeting_id)
-
-    if meeting is None:
-        raise IntelligenceError("MEETING_NOT_FOUND")
-
-    inputs = _event_inputs(
-        db,
-        meeting_id,
-        extraction_run_id,
-    )
-
     payload = {
         "schema_version": "intelligence-temporal-v2",
         "provider_configuration": (
             intelligence_configuration_key(provider)
         ),
         "meeting_id": meeting_id,
-        "meeting_context": meeting.title,
+        "meeting_context": meeting_context,
         "extraction_run_id": extraction_run_id,
         "events": [
             event.model_dump(mode="json")
@@ -238,66 +226,244 @@ def intelligence_snapshot_key(
     ).hexdigest()
 
 
+def intelligence_snapshot_key(
+    db: Session,
+    meeting_id: str,
+    extraction_run_id: str,
+    provider: MeetingIntelligenceProvider,
+) -> str:
+    meeting = db.get(Meeting, meeting_id)
+
+    if meeting is None:
+        raise IntelligenceError("MEETING_NOT_FOUND")
+
+    inputs = _event_inputs(
+        db,
+        meeting_id,
+        extraction_run_id,
+    )
+
+    return _snapshot_key_from_inputs(
+        meeting_id=meeting_id,
+        meeting_context=meeting.title,
+        extraction_run_id=extraction_run_id,
+        provider=provider,
+        inputs=inputs,
+    )
+
+
 def generate_meeting_intelligence(
     db: Session,
     meeting_id: str,
     provider: MeetingIntelligenceProvider,
+    *,
+    generation_run_id: str | None = None,
+    expected_snapshot_key: str | None = None,
 ) -> IntelligenceState:
+
+    requested_run = None
+
+    if (
+        (generation_run_id is None)
+        != (expected_snapshot_key is None)
+    ):
+        raise IntelligenceError(
+            "INCOMPLETE_GENERATION_REQUEST"
+        )
+
+    if generation_run_id is not None:
+
+        requested_run = db.scalar(
+            select(MeetingIntelligenceRun)
+            .where(
+                MeetingIntelligenceRun.id
+                == generation_run_id,
+                MeetingIntelligenceRun.meeting_id
+                == meeting_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+
+        if requested_run is None:
+            raise IntelligenceError(
+                "GENERATION_RUN_NOT_FOUND"
+            )
+
+        if (
+            requested_run.configuration_key
+            != expected_snapshot_key
+        ):
+            raise IntelligenceError(
+                "GENERATION_REQUEST_MISMATCH"
+            )
+
+        if (
+            requested_run.status
+            == MeetingIntelligenceStatus.COMPLETED
+        ):
+            intelligence = db.scalar(
+                select(MeetingIntelligence).where(
+                    MeetingIntelligence.generation_run_id
+                    == requested_run.id
+                )
+            )
+
+            if intelligence is None:
+                raise IntelligenceError(
+                    "Completed intelligence run has no report"
+                )
+
+            db.commit()
+
+            return IntelligenceState(
+                requested_run,
+                intelligence,
+                reused=True,
+            )
+
+        if (
+            requested_run.status
+            != MeetingIntelligenceStatus.QUEUED
+        ):
+            raise IntelligenceError(
+                "GENERATION_RUN_NOT_QUEUED"
+            )
+
     meeting = db.get(Meeting, meeting_id)
+
     if meeting is None:
         raise IntelligenceError("MEETING_NOT_FOUND")
+
     extraction_run = db.scalar(
         select(EventExtractionRun)
         .where(
             EventExtractionRun.meeting_id == meeting_id,
-            EventExtractionRun.status == EventExtractionStatus.COMPLETED,
+            EventExtractionRun.status
+            == EventExtractionStatus.COMPLETED,
         )
-        .order_by(EventExtractionRun.completed_at.desc())
+        .order_by(
+            EventExtractionRun.completed_at.desc().nulls_last(),
+            EventExtractionRun.created_at.desc(),
+            EventExtractionRun.id.desc(),
+        )
+        .limit(1)
     )
-    if extraction_run is None:
-        raise IntelligenceError("Event extraction must be completed before meeting intelligence can be generated")
 
-    configuration_key = intelligence_snapshot_key(
+    if extraction_run is None:
+        raise IntelligenceError(
+            "Event extraction must be completed before "
+            "meeting intelligence can be generated"
+        )
+
+    # Capture the exact generation inputs once.
+    extraction_run_id = extraction_run.id
+    meeting_context = meeting.title
+
+    inputs = _event_inputs(
         db,
         meeting_id,
-        extraction_run.id,
-        provider,
+        extraction_run_id,
     )
+
+    valid_ids = {event.id for event in inputs}
+
+    configuration_key = _snapshot_key_from_inputs(
+        meeting_id=meeting_id,
+        meeting_context=meeting_context,
+        extraction_run_id=extraction_run_id,
+        provider=provider,
+        inputs=inputs,
+    )
+
+    if (
+        requested_run is not None
+        and configuration_key != expected_snapshot_key
+    ):
+        requested_run.status = (
+            MeetingIntelligenceStatus.FAILED
+        )
+
+        requested_run.error = (
+            "INTELLIGENCE_SNAPSHOT_CHANGED"
+        )
+
+        requested_run.completed_at = datetime.now(
+            timezone.utc
+        )
+
+        db.commit()
+
+        raise IntelligenceError(
+            "INTELLIGENCE_SNAPSHOT_CHANGED"
+        )
     run = db.scalar(
         select(MeetingIntelligenceRun).where(
             MeetingIntelligenceRun.meeting_id == meeting_id,
-            MeetingIntelligenceRun.configuration_key == configuration_key,
+            MeetingIntelligenceRun.configuration_key
+            == configuration_key,
         )
     )
-    if run is not None and run.status == MeetingIntelligenceStatus.COMPLETED:
+
+    if (
+        run is not None
+        and run.status == MeetingIntelligenceStatus.COMPLETED
+    ):
         intelligence = db.scalar(
-            select(MeetingIntelligence).where(MeetingIntelligence.generation_run_id == run.id)
+            select(MeetingIntelligence).where(
+                MeetingIntelligence.generation_run_id == run.id
+            )
         )
-        return IntelligenceState(run, intelligence, reused=True)
+
+        if intelligence is None:
+            raise IntelligenceError(
+                "Completed intelligence run has no report"
+            )
+
+        return IntelligenceState(
+            run,
+            intelligence,
+            reused=True,
+        )
+
     if run is None:
         run = MeetingIntelligenceRun(
             meeting_id=meeting_id,
-            provider=getattr(provider, "name", provider.__class__.__name__),
-            provider_model=getattr(provider, "model_name", None),
+            provider=getattr(
+                provider,
+                "name",
+                provider.__class__.__name__,
+            ),
+            provider_model=getattr(
+                provider,
+                "model_name",
+                None,
+            ),
             configuration_key=configuration_key,
             status=MeetingIntelligenceStatus.QUEUED,
         )
+
         db.add(run)
         db.flush()
+
     else:
-        run.status = MeetingIntelligenceStatus.QUEUED
         run.error = None
-    db.commit()
 
     run.status = MeetingIntelligenceStatus.PROCESSING
     run.started_at = datetime.now(timezone.utc)
+    run.completed_at = None
+
     db.commit()
-    started = time.monotonic()
+
     try:
-        inputs = _event_inputs(db, meeting_id, extraction_run.id)
-        output = provider.synthesize(inputs, meeting.title)
-        valid_ids = {event.id for event in db.scalars(select(Event).where(Event.meeting_id == meeting_id, Event.extraction_run_id == extraction_run.id)).all()}
+        # Use the captured snapshot, not a fresh database read.
+        output = provider.synthesize(
+            inputs,
+            meeting_context,
+        )
+
         _validate_output(output, valid_ids)
+
         intelligence = MeetingIntelligence(
             meeting_id=meeting_id,
             generation_run_id=run.id,
@@ -306,22 +472,38 @@ def generate_meeting_intelligence(
             configuration_key=configuration_key,
             status=MeetingIntelligenceStatus.COMPLETED,
             summary=output.summary,
-            sections=output.model_dump(mode="json", exclude={"summary"}),
+            sections=output.model_dump(
+                mode="json",
+                exclude={"summary"},
+            ),
             generated_at=datetime.now(timezone.utc),
         )
+
         db.add(intelligence)
+
         run.status = MeetingIntelligenceStatus.COMPLETED
         run.completed_at = datetime.now(timezone.utc)
         run.error = None
+
         db.commit()
         db.refresh(intelligence)
+
         return IntelligenceState(run, intelligence)
+
     except IntelligenceError as exc:
         _mark_failed(db, run, str(exc))
         raise
+
     except Exception as exc:
-        _mark_failed(db, run, "Unexpected meeting intelligence failure")
-        raise IntelligenceError("Unexpected meeting intelligence failure") from exc
+        _mark_failed(
+            db,
+            run,
+            "Unexpected meeting intelligence failure",
+        )
+
+        raise IntelligenceError(
+            "Unexpected meeting intelligence failure"
+        ) from exc
 
 
 def _validate_output(output: MeetingIntelligenceOutput, valid_ids: set[str]) -> None:
@@ -361,3 +543,39 @@ def get_intelligence_status(db: Session, meeting_id: str) -> tuple[MeetingIntell
         select(func.count(Event.id)).where(Event.meeting_id == meeting_id)
     ) or 0
     return run, int(count)
+
+
+def get_intelligence_freshness(
+    db: Session,
+    intelligence: MeetingIntelligence,
+    provider: MeetingIntelligenceProvider,
+) -> str:
+    extraction_run = db.scalar(
+        select(EventExtractionRun)
+        .where(
+            EventExtractionRun.meeting_id == intelligence.meeting_id,
+            EventExtractionRun.status == EventExtractionStatus.COMPLETED,
+        )
+        .order_by(
+            EventExtractionRun.completed_at.desc().nulls_last(),
+            EventExtractionRun.created_at.desc(),
+            EventExtractionRun.id.desc(),
+        )
+        .limit(1)
+    )
+
+    if extraction_run is None:
+        return "UNKNOWN"
+
+    current_key = intelligence_snapshot_key(
+        db,
+        intelligence.meeting_id,
+        extraction_run.id,
+        provider,
+    )
+
+    return (
+        "CURRENT"
+        if current_key == intelligence.configuration_key
+        else "STALE"
+    )

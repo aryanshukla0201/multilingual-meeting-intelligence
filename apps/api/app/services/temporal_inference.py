@@ -16,6 +16,11 @@ from app.models.entities import (
     EventType,
 )
 
+from app.services.temporal_safety import (
+    source_safety_reasons,
+    relationship_safety_reasons,
+)
+
 from app.schemas.temporal_inference import (
     InferenceMethod,
     TemporalCandidate,
@@ -37,7 +42,7 @@ from app.services.temporal_service import (
 )
 
 
-ENGINE_VERSION = "temporal-v1.1"
+ENGINE_VERSION = "temporal-v1.3"
 
 MIN_RELEVANCE = 0.45
 
@@ -76,6 +81,13 @@ RELATIONSHIP_PATTERNS = {
         r"\bno longer required\b",
         r"\bwithdrawn\b",
         r"रद्द",
+
+        # Romanized Hindi
+        r"\b(?:radd|rad)\s+ho\s+"
+        r"(?:gaya|gayi|gaye)\b",
+
+        r"\b(?:radd|rad)\s+kar\s+"
+        r"(?:diya|di|diye)\b",
     ),
 
     EventRelationshipType.REOPENS: (
@@ -84,6 +96,15 @@ RELATIONSHIP_PATTERNS = {
         r"\bresume(?:d)?\b",
         r"दोबारा शुरू",
         r"फिर से शुरू",
+
+        # Romanized Hindi
+        r"\b(?:dobara|dobaara|dubara|phir se)"
+        r"\s+(?:shuru|shuroo|start)"
+        r"\s+ho\s+(?:gaya|gayi|gaye)\b",
+
+        r"\b(?:dobara|dobaara|dubara|phir se)"
+        r"\s+(?:shuru|shuroo|start)"
+        r"\s+kar\s+(?:diya|di|diye)\b",
     ),
 
     EventRelationshipType.COMPLETES: (
@@ -94,6 +115,16 @@ RELATIONSHIP_PATTERNS = {
         r"\bfully resolved\b",
         r"पूरा हो गया",
         r"पूरी हो गई",
+
+        # Romanized Hindi
+        r"\b(?:pura|poora|puri|poori|pure|poore)"
+        r"\s+ho\s+(?:gaya|gayi|gaye)\b",
+
+        r"\b(?:pura|poora|puri|poori)"
+        r"\s+kar\s+(?:diya|di|diye)\b",
+
+        r"\b(?:khatam|khatm)"
+        r"\s+ho\s+(?:gaya|gayi|gaye)\b",
     ),
 
     EventRelationshipType.SUPERSEDES: (
@@ -105,6 +136,13 @@ RELATIONSHIP_PATTERNS = {
         r"\bchanged from\b",
         r"की जगह",
         r"स्थगित",
+
+        # Explicit Romanized Hindi changes
+        r"\b(?:ki jagah|ke bajay|ke bajaay)\b",
+
+        r"\b(?:sthagit|multavi)"
+        r"\s+(?:ho|kar)\s+"
+        r"(?:gaya|gayi|diya|di)\b",
     ),
 }
 
@@ -354,6 +392,14 @@ def infer_deterministic_relationship(
     if not text or _has_uncertainty(text):
         return None
 
+    safety_reasons = relationship_safety_reasons(
+        source_text=text,
+        target_text=_event_text(target),
+    )
+
+    if safety_reasons:
+        return None
+
     signals = _detect_relationship_signals(text)
 
     # Ambiguous or absent signals require abstention.
@@ -456,6 +502,16 @@ def infer_temporal_relationships(
     if not source_evidence:
         result.abstention_reasons.append(
             "SOURCE_EVIDENCE_MISSING"
+        )
+        return result
+
+    safety_reasons = source_safety_reasons(
+        _event_text(source)
+    )
+
+    if safety_reasons:
+        result.abstention_reasons.extend(
+            safety_reasons
         )
         return result
 
